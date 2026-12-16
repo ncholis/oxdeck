@@ -40,7 +40,28 @@ pub fn modifier() -> &'static str {
     }
 }
 
+/// Programs in terminals use symbols that the bundled fonts lack.
+fn add_symbols(ctx: &Context) {
+    let path = if cfg!(target_os = "macos") {
+        "/System/Library/Fonts/Apple Symbols.ttf".into()
+    } else {
+        let root = std::env::var_os("SystemRoot").unwrap_or_default();
+        std::path::Path::new(&root).join("Fonts/seguisym.ttf")
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let mut fonts = egui::FontDefinitions::default();
+    let data = std::sync::Arc::new(egui::FontData::from_owned(bytes));
+    fonts.font_data.insert("symbols".into(), data);
+    for family in fonts.families.values_mut() {
+        family.push("symbols".into());
+    }
+    ctx.set_fonts(fonts);
+}
+
 pub fn apply(ctx: &Context) {
+    add_symbols(ctx);
     let mut v = egui::Visuals::dark();
     v.override_text_color = Some(INK);
     v.panel_fill = GRAPHITE;
@@ -227,6 +248,7 @@ pub enum Glyph {
     Zoom,
     Close,
     Plus,
+    Terminal,
 }
 
 pub fn glyph(ui: &mut Ui, kind: Glyph, label: &str) -> Response {
@@ -254,6 +276,7 @@ pub fn glyph(ui: &mut Ui, kind: Glyph, label: &str) -> Response {
             p.line_segment([r.left_top(), r.right_bottom()], stroke);
             p.line_segment([r.right_top(), r.left_bottom()], stroke);
         }
+        Glyph::Terminal => crate::terminal::mark(p, r, stroke),
         Glyph::Plus => {
             p.vline(c.x, r.y_range(), stroke);
             p.hline(r.x_range(), c.y, stroke);

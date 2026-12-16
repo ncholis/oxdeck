@@ -239,6 +239,10 @@ impl Handoff {
         self.quit_early() && exited.elapsed() < Duration::from_secs(3)
     }
 
+    pub fn age(&self) -> Duration {
+        self.launched.elapsed()
+    }
+
     pub fn quit_early(&self) -> bool {
         self.exited
             .is_some_and(|exited| exited.duration_since(self.launched) < Duration::from_secs(15))
@@ -306,6 +310,11 @@ impl Dock {
     /// Whether the last sync requested changes that the next one should verify.
     pub fn moving(&self) -> bool {
         self.moving
+    }
+
+    /// Give Oxdeck the keyboard.
+    pub fn activate_host(&self) {
+        self.activate(id(self.host));
     }
 
     /// Bring a docked window to the front and give it the keyboard.

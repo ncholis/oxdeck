@@ -108,6 +108,9 @@ pub struct AppCard {
     pub env_vars: BTreeMap<String, String>,
     /// Opt-in for idle suspension.
     pub auto_freeze_enabled: bool,
+    /// Run inside a built-in terminal instead of its own window.
+    #[serde(default)]
+    pub terminal: bool,
 }
 
 impl AppCard {
@@ -127,6 +130,7 @@ impl AppCard {
             working_dir: None,
             env_vars: BTreeMap::new(),
             auto_freeze_enabled: false,
+            terminal: false,
         }
     }
 

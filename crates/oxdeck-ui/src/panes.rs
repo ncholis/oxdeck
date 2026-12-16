@@ -43,7 +43,13 @@ pub struct Panes {
     /// Space for panes in the last frame.
     size: [f32; 2],
     /// Application to receive the keyboard once its window is placed.
-    raise: Option<Uuid>,
+    pub raise: Option<Uuid>,
+    /// Panes and dividers drawn in the last frame.
+    pub slots: Vec<(Uuid, Rect)>,
+    pub dividers: Vec<Divider>,
+    /// Terminals drawn in this frame, and those that were running in the last one.
+    drawn: Vec<Uuid>,
+    running: Vec<Uuid>,
     focused: Option<Uuid>,
     outside: Vec<WindowId>,
     sent: Arrangement,
@@ -61,6 +67,10 @@ impl Panes {
             zoom: None,
             size: [0.; 2],
             raise: None,
+            slots: Vec::new(),
+            dividers: Vec::new(),
+            drawn: Vec::new(),
+            running: Vec::new(),
             focused: None,
             outside: Vec::new(),
             sent: Arrangement::default(),
@@ -97,7 +107,56 @@ impl Panes {
         }
     }
 
-    fn activate(&mut self, leaf: Uuid) {
+    /// Active pane and its position, if it was drawn.
+    pub fn current(&self, ws: Uuid) -> Option<(Uuid, Rect)> {
+        let active = self.active(self.layouts.get(&ws)?)?;
+        self.slots.iter().find(|(id, _)| *id == active).copied()
+    }
+
+    /// Selected application of a pane.
+    pub fn shown(&self, ws: Uuid, leaf: Uuid) -> Option<Uuid> {
+        let leaves = self.layouts.get(&ws)?.leaves();
+        leaves.into_iter().find(|l| l.id == leaf)?.shown()
+    }
+
+    pub fn cycle_tab(&mut self, ws: Uuid, leaf: Uuid, forward: bool) {
+        if let Some(leaf) = self.layouts.get_mut(&ws).and_then(|t| t.leaf_mut(leaf))
+            && let Some(shown) = leaf.shown()
+        {
+            let count = leaf.tabs.len();
+            let at = leaf.tabs.iter().position(|id| *id == shown).unwrap_or(0);
+            let next = leaf.tabs[(at + if forward { 1 } else { count - 1 }) % count];
+            leaf.active = Some(next);
+            self.raise = Some(next);
+        }
+    }
+
+    pub fn toggle_zoom(&mut self, leaf: Uuid) {
+        let zoom = self.zoom.is_none().then_some(leaf);
+        self.activate(leaf);
+        self.zoom = zoom;
+    }
+
+    /// Remove a pane. Its applications keep running.
+    pub fn hide(&mut self, ws: Uuid, leaf: Uuid) {
+        if let Some(tree) = self.layouts.remove(&ws)
+            && let Some(tree) = tree.without_leaf(leaf)
+        {
+            self.layouts.insert(ws, tree);
+        }
+    }
+
+    pub fn move_divider(&mut self, ws: Uuid, divider: &Divider, length: f32) {
+        if let Some(tree) = self.layouts.get_mut(&ws)
+            && divider.extent > 0.
+        {
+            let [low, high] = divider.limits;
+            let share = length.clamp(low, high) / divider.extent * 1000.;
+            tree.set_share(divider.split, share as u16);
+        }
+    }
+
+    pub fn activate(&mut self, leaf: Uuid) {
         self.recent.retain(|id| *id != leaf);
         self.recent.push(leaf);
         if self.zoom.is_some_and(|zoom| zoom != leaf) {
@@ -167,7 +226,7 @@ impl DeckApp {
                 let mut next = tree.clone();
                 let scale = ctx.pixels_per_point();
                 let min = |tab: Option<Uuid>| {
-                    if tab == Some(app) && !view.windows.contains_key(&app) {
+                    if tab == Some(app) && !card.terminal && !view.windows.contains_key(&app) {
                         UNKNOWN.map(|n| n / scale)
                     } else {
                         min_size(view, scale, tab)
@@ -218,6 +277,9 @@ impl DeckApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if glyph(ui, Glyph::Plus, "Add app").clicked() {
                     self.dialog = Some(Dialog::Add(view.selected, String::new()));
+                }
+                if glyph(ui, Glyph::Terminal, "New terminal").clicked() {
+                    self.new_terminal(view, Place::Open);
                 }
             });
         });
@@ -370,6 +432,9 @@ impl DeckApp {
     pub fn workspace(&mut self, ui: &mut Ui, view: &Snapshot) -> Vec<Docked> {
         let rect = ui.available_rect_before_wrap();
         self.panes.size = rect.size().into();
+        self.panes.drawn.clear();
+        self.panes.slots.clear();
+        self.panes.dividers.clear();
         let Some(tree) = self.panes.layouts.get(&view.selected).cloned() else {
             self.empty(ui, view, rect, None);
             self.drop_target(ui, view, rect, None);
@@ -391,19 +456,21 @@ impl DeckApp {
         for divider in &dividers {
             self.divider(ui, view, divider);
         }
+        self.panes.dividers = dividers;
         let active = self.panes.active(&tree);
         let mut docked = Vec::new();
         for slot in &slots {
             let rect = to_rect(slot.area);
             let body = Rect::from_min_max(rect.min + vec2(1., HEADER), rect.max - vec2(1., 1.));
             let focused = active == Some(slot.leaf.id);
+            self.panes.slots.push((slot.leaf.id, rect));
             ui.painter().rect_filled(rect, 4, MODULE);
             self.header(ui, view, slot, focused, &tree);
             let shown = slot.leaf.shown();
             match view.config.cards.iter().find(|c| Some(c.id) == shown) {
                 None => self.empty(ui, view, body, Some(slot.leaf.id)),
                 Some(card) => {
-                    if let Some(window) = self.body(ui, view, body, card) {
+                    if let Some(window) = self.body(ui, view, body, card, slot.leaf.id, focused) {
                         let px = |n: f32| (n * scale).round() as i32;
                         let (x, y) = (px(body.left()), px(body.top()));
                         let area = [x, y, px(body.right()) - x, px(body.bottom()) - y];
@@ -432,12 +499,9 @@ impl DeckApp {
         }
         if response.dragged()
             && let Some(pointer) = response.interact_pointer_pos()
-            && let Some(tree) = self.panes.layouts.get_mut(&view.selected)
-            && divider.extent > 0.
         {
-            let [low, high] = divider.limits;
-            let length = (pointer[axis] - divider.origin).clamp(low, high);
-            tree.set_share(divider.split, (length / divider.extent * 1000.) as u16);
+            let length = pointer[axis] - divider.origin;
+            self.panes.move_divider(view.selected, divider, length);
         }
     }
 
@@ -454,21 +518,25 @@ impl DeckApp {
         let ui = &mut ui;
         ui.spacing_mut().item_spacing.x = 1.;
         let leaf = slot.leaf.id;
-        if glyph(ui, Glyph::Close, "Hide pane. Its apps keep running").clicked()
-            && let Some(tree) = self.panes.layouts.remove(&view.selected)
-            && let Some(tree) = tree.without_leaf(leaf)
-        {
-            self.panes.layouts.insert(view.selected, tree);
+        let is_terminal = slot
+            .leaf
+            .shown()
+            .is_some_and(|app| view.terminals.contains_key(&app));
+        let label = if is_terminal {
+            "Close terminal"
+        } else {
+            "Hide pane. Its apps keep running"
+        };
+        if glyph(ui, Glyph::Close, label).clicked() {
+            self.close_pane(view, leaf);
         }
         if tree.leaves().len() > 1 {
-            let zoom = self.panes.zoom.is_none().then_some(leaf);
-            let label = match zoom {
-                Some(_) => "Maximize pane",
-                None => "Show all panes",
+            let label = match self.panes.zoom {
+                None => "Maximize pane",
+                Some(_) => "Show all panes",
             };
             if glyph(ui, Glyph::Zoom, label).clicked() {
-                self.panes.activate(leaf);
-                self.panes.zoom = zoom;
+                self.panes.toggle_zoom(leaf);
             }
         }
         for (kind, side, label) in [
@@ -549,7 +617,19 @@ impl DeckApp {
         view: &Snapshot,
         rect: Rect,
         card: &AppCard,
+        leaf: Uuid,
+        focused: bool,
     ) -> Option<AppWindow> {
+        if let Some(terminal) = view.terminals.get(&card.id) {
+            self.panes.drawn.push(card.id);
+            let id = egui::Id::new(("terminal", card.id));
+            let active = focused && self.dialog.is_none() && !egui::Popup::is_any_open(ui.ctx());
+            let response = crate::terminal::show(ui, terminal, rect, id, active);
+            if response.is_pointer_button_down_on() {
+                self.panes.activate(leaf);
+            }
+            return None;
+        }
         let window = view.windows.get(&card.id).copied();
         let outside = window.is_some_and(|w| self.panes.outside.contains(&w.id));
         let size = vec2(rect.width() - 16., rect.height().min(160.));
@@ -604,7 +684,7 @@ impl DeckApp {
             .filter(|c| c.workspace_id == view.selected)
             .filter(|c| tree.is_none_or(|tree| tree.leaf_of(c.id).is_none()))
             .collect();
-        let height = (80. + 36. * cards.len() as f32).min(rect.height());
+        let height = (116. + 36. * cards.len() as f32).min(rect.height());
         let size = vec2((rect.width() - 16.).min(260.), height);
         let mut ui = ui.new_child(
             UiBuilder::new()
@@ -626,6 +706,10 @@ impl DeckApp {
                     let place = leaf.map_or(Place::Open, Place::Into);
                     self.open(ui.ctx(), view, card, place);
                 }
+            }
+            let size = vec2(ui.available_width(), 30.);
+            if ui.add(button("New terminal").min_size(size)).clicked() {
+                self.new_terminal(view, leaf.map_or(Place::Open, Place::Into));
             }
             if ui.add(ghost("Add app")).clicked() {
                 self.dialog = Some(Dialog::Add(view.selected, String::new()));
@@ -669,6 +753,28 @@ impl DeckApp {
         }
     }
 
+    /// Close panes of terminals whose program has ended, unless there is an error to read.
+    pub fn ended_terminals(&mut self, view: &Snapshot) {
+        let before = std::mem::take(&mut self.panes.running);
+        self.panes.running = view.terminals.keys().copied().collect();
+        for app in before {
+            if view.terminals.contains_key(&app) || view.notices.contains_key(&app) {
+                continue;
+            }
+            let Some(card) = view.config.cards.iter().find(|c| c.id == app) else {
+                continue;
+            };
+            if let Some(tree) = self.panes.layouts.remove(&card.workspace_id)
+                && let Some(tree) = tree.retain_apps(&|id| id != app)
+            {
+                self.panes.layouts.insert(card.workspace_id, tree);
+            }
+            if crate::keys::disposable(card) {
+                self.submit(view, Command::RemoveProfile(app));
+            }
+        }
+    }
+
     /// Move application windows over their panes and tell the engine what is visible.
     pub fn place(&mut self, ctx: &Context, docked: &[Docked]) {
         // Nothing Oxdeck draws can appear above another application's window.
@@ -698,6 +804,7 @@ impl DeckApp {
                 .iter()
                 .filter(|(_, window, _)| !minimized && !self.panes.outside.contains(&window.id))
                 .map(|(id, ..)| *id)
+                .chain(self.panes.drawn.iter().copied().filter(|_| !minimized))
                 .collect(),
         };
         // Save a divider once it is released, not on every step.

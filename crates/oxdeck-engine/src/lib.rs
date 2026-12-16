@@ -10,6 +10,7 @@ use oxdeck_core::{
     AppCard, AppLifecycleState, ConfigError, ConfigStore, DeckConfig, InvalidTransition, Workspace,
     layout::Pane,
 };
+use oxdeck_pal::terminal::Terminal;
 use oxdeck_pal::{
     ActivityHook, AppWindow, FocusHook, Icon, NativeContainer, PalError, WindowOrchestrator,
 };
@@ -46,6 +47,8 @@ pub struct Arrangement {
 pub enum Command {
     /// Add a batch of dropped files as separate profiles.
     Import(Uuid, Vec<PathBuf>),
+    /// Add one complete profile.
+    AddProfile(AppCard),
     /// Save a profile for its next launch.
     SaveProfile(AppCard),
     /// Remove a stopped card.
@@ -83,6 +86,8 @@ pub struct Snapshot {
     pub memory_load: Option<u8>,
     /// Main windows that can be placed over panes.
     pub windows: HashMap<Uuid, AppWindow>,
+    /// Running built-in terminals.
+    pub terminals: HashMap<Uuid, Terminal>,
     /// Application in the foreground, if it belongs to the deck.
     pub focused: Option<Uuid>,
     /// Native icon cache shared across duplicate profiles.

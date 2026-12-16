@@ -26,7 +26,13 @@ Tested on 2026-12-17 with Chrome, VS Code and Character Map.
 - Hidden windows are parked off screen under a separate owner, so a frozen app cannot block Oxdeck. The watchdog brings them back if Oxdeck dies.
 - If an app hands its launch to an instance that is already running, Oxdeck docks the new window only. It can close that window but never freeze or kill the shared process.
 
+## Terminals
+
+- A terminal is a normal profile with `terminal` set, so jobs, telemetry, freezing and saved layouts apply.
+- `alacritty_terminal` provides the pseudo console and screen. Oxdeck draws it and encodes input.
+- The shell joins its job right after creation instead of starting suspended, because the library starts it.
+- The pseudo console belongs to Oxdeck, so terminals cannot outlive it. tmux-style sessions that survive would need a separate server process.
+
 ## Later stages
 
-1. Built-in terminal panes and `Ctrl+B` keys.
-2. macOS positioning through Accessibility. Until then macOS shows app controls in the pane.
+1. macOS positioning through Accessibility. Until then macOS shows app controls in the pane.

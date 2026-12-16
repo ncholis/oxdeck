@@ -98,3 +98,32 @@ fn shell_icon_decodes_to_visible_rgba() -> TestResult {
     assert!(icon.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn terminal_runs_commands_inside_the_job() -> TestResult {
+    use oxdeck_pal::TelemetryProvider;
+    let app = std::path::PathBuf::from(env::var_os("SystemRoot").ok_or("missing SystemRoot")?)
+        .join("System32/cmd.exe");
+    let ws = DeckConfig::default().workspaces[0].id;
+    let mut card = AppCard::new(ws, app);
+    card.terminal = true;
+    card.args = vec!["/d".into(), "/q".into()];
+    let mut group = NativeContainer::launch(&card)?;
+    let terminal = group.terminal().ok_or("missing terminal")?.clone();
+    terminal.resize(60, 10, [8, 16]);
+    terminal.input(b"echo ox%OS%\r".to_vec());
+    let shows = |text: &str| {
+        let lines = terminal.screen().lines;
+        assert!(lines.iter().all(|line| line.len() == lines[0].len()));
+        lines.iter().any(|line| {
+            let line: String = line.iter().map(|cell| cell.c).collect();
+            line.trim_end() == text
+        })
+    };
+    wait_for(|| shows("oxWindows_NT"))?;
+    assert_eq!(terminal.screen().lines.len(), 10);
+    assert!(group.is_running()? && group.sample()?.process_count >= 1);
+    terminal.input(b"exit\r".to_vec());
+    wait_for(|| matches!(group.is_running(), Ok(false)))
+}

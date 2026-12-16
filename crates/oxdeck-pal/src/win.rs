@@ -1,6 +1,6 @@
 use super::{
     AppCard, AppWindow, PalError, ProcessContainer, Result, WindowId, WindowOrchestrator, command,
-    resolve_application,
+    resolve_application, terminal::Terminal,
 };
 use std::{
     io,
@@ -16,7 +16,10 @@ use windows::{
         Foundation::{ERROR_MORE_DATA, HANDLE, HWND, LPARAM},
         System::{
             JobObjects::*,
-            Threading::{CREATE_NEW_CONSOLE, CREATE_SUSPENDED, ResumeThread},
+            Threading::{
+                CREATE_NEW_CONSOLE, CREATE_SUSPENDED, OpenProcess, PROCESS_SET_QUOTA,
+                PROCESS_TERMINATE, ResumeThread,
+            },
         },
         UI::WindowsAndMessaging::{
             EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_MINIMIZE,
@@ -47,6 +50,7 @@ pub struct WinJobContainer {
     main: Option<AppWindow>,
     handoff: Option<dock::Handoff>,
     claimed: Option<WindowId>,
+    terminal: Option<Terminal>,
 }
 
 // Only an uncommitted launch is rolled back. Once resumed, the job owns membership.
@@ -95,13 +99,18 @@ impl ProcessContainer for WinJobContainer {
             return Err(PalError::Policy("Job already exists"));
         }
         let handoff = dock::Handoff::new(&binary);
-        let child = Suspended {
-            child: cmd
-                .creation_flags((CREATE_SUSPENDED | CREATE_NEW_CONSOLE).0)
-                .spawn()?,
-            committed: false,
+        let terminal = if card.terminal {
+            Some(Terminal::start(card, |pid| contain(raw, pid))?)
+        } else {
+            let child = Suspended {
+                child: cmd
+                    .creation_flags((CREATE_SUSPENDED | CREATE_NEW_CONSOLE).0)
+                    .spawn()?,
+                committed: false,
+            };
+            child.assign_and_start(raw)?;
+            None
         };
-        child.assign_and_start(raw)?;
         Ok(Self {
             job,
             minimized: false,
@@ -110,10 +119,19 @@ impl ProcessContainer for WinJobContainer {
             main: None,
             handoff: Some(handoff),
             claimed: None,
+            terminal,
         })
     }
 
+    fn terminal(&self) -> Option<&Terminal> {
+        self.terminal.as_ref()
+    }
+
     fn is_running(&mut self) -> Result<bool> {
+        if let Some(terminal) = &self.terminal {
+            // Closing the console ends anything the shell left behind.
+            return Ok(!terminal.exited());
+        }
         if let Some(id) = self.claimed {
             return Ok(dock::exists(id));
         }
@@ -144,7 +162,13 @@ impl ProcessContainer for WinJobContainer {
     }
 
     fn quit_early(&self) -> bool {
-        self.handoff.as_ref().is_some_and(dock::Handoff::quit_early)
+        self.handoff.as_ref().is_some_and(|launch| {
+            if self.terminal.is_some() {
+                launch.age() < std::time::Duration::from_secs(2)
+            } else {
+                launch.quit_early()
+            }
+        })
     }
 
     fn stop(&mut self) -> Result<()> {
@@ -257,8 +281,9 @@ unsafe extern "system" fn visit_window(hwnd: HWND, data: LPARAM) -> BOOL {
 impl WindowOrchestrator for WinJobContainer {
     const CAN_DOCK: bool = true;
     fn window(&mut self) -> Result<Option<AppWindow>> {
-        // A suspended process cannot answer size queries.
-        if !self.policy.frozen {
+        // A suspended process cannot answer size queries. Windows that programs open from a
+        // terminal stay independent of its pane.
+        if !self.policy.frozen && self.terminal.is_none() {
             self.main = match self.claimed {
                 Some(id) => dock::inspect(id, self.main),
                 None => dock::find(&self.pids()?, self.main),
@@ -280,10 +305,24 @@ impl WindowOrchestrator for WinJobContainer {
     }
 }
 
+/// The pseudo console starts its program directly, so it joins the job right afterwards.
+fn contain(job: HANDLE, pid: u32) -> Result<()> {
+    // SAFETY: the PID belongs to the child that the caller still holds open.
+    let process = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid)? };
+    // SAFETY: the successful open transferred a fresh handle, closed exactly once.
+    let _owned = unsafe { OwnedHandle::from_raw_handle(process.0) };
+    // SAFETY: both handles are live for the call.
+    unsafe { AssignProcessToJobObject(job, process)? };
+    Ok(())
+}
+
 impl Drop for WinJobContainer {
     fn drop(&mut self) {
         if let Err(e) = crate::Governor::activate(self) {
             eprintln!("Could not restore job on detach: {e}");
+        }
+        if let Some(terminal) = &self.terminal {
+            terminal.shutdown();
         }
         if self.minimized
             && let Err(e) = self.windows(false, false)

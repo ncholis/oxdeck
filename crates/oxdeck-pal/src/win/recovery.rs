@@ -160,6 +160,7 @@ fn open(id: Uuid) -> Result<WinJobContainer> {
         main: None,
         handoff: None,
         claimed: None,
+        terminal: None,
     })
 }
 

@@ -1,6 +1,6 @@
 use super::{
     AppCard, Icon, IconExtractor, PalError, ProcessContainer, Result, WindowOrchestrator, command,
-    resolve_application,
+    resolve_application, terminal::Terminal,
 };
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSApplicationActivationOptions, NSWorkspace};
@@ -29,6 +29,8 @@ impl Dock {
     ) -> Vec<crate::WindowId> {
         panes.iter().map(|(window, _)| window.id).collect()
     }
+    /// The window system already focuses Oxdeck.
+    pub fn activate_host(&self) {}
     /// Nothing is ever in motion.
     pub fn moving(&self) -> bool {
         false
@@ -39,7 +41,10 @@ impl Dock {
 
 /// Separate POSIX process group created before exec.
 pub struct MacGroup {
-    child: Child,
+    /// None when a terminal owns the process.
+    child: Option<Child>,
+    terminal: Option<Terminal>,
+    launched: std::time::Instant,
     pgid: libc::pid_t,
     hidden: bool,
     exited: bool,
@@ -79,11 +84,25 @@ fn executable(path: &Path) -> Result<PathBuf> {
 impl ProcessContainer for MacGroup {
     fn launch(card: &AppCard) -> Result<Self> {
         let binary = executable(&card.executable_path)?;
-        let child = command(card, &binary)?.process_group(0).spawn()?;
+        let mut pid = 0;
+        let (child, terminal) = if card.terminal {
+            // The terminal starts its program as leader of a new session and group.
+            let terminal = Terminal::start(card, |id| {
+                pid = id;
+                Ok(())
+            })?;
+            (None, Some(terminal))
+        } else {
+            let child = command(card, &binary)?.process_group(0).spawn()?;
+            pid = child.id();
+            (Some(child), None)
+        };
         // A successful spawn returns a positive pid_t, never launchd (PID 1).
-        let pgid = child.id() as libc::pid_t;
+        let pgid = pid as libc::pid_t;
         Ok(Self {
             child,
+            terminal,
+            launched: std::time::Instant::now(),
             pgid,
             hidden: false,
             exited: false,
@@ -96,15 +115,33 @@ impl ProcessContainer for MacGroup {
         if self.exited {
             return Ok(false);
         }
-        if self.child.try_wait()?.is_some() {
+        if let Some(terminal) = &self.terminal {
+            self.exited = terminal.exited();
+        } else if let Some(child) = &mut self.child
+            && child.try_wait()?.is_some()
+        {
             self.exited = !self.signal(0)?;
         }
         Ok(!self.exited)
     }
 
+    fn terminal(&self) -> Option<&Terminal> {
+        self.terminal.as_ref()
+    }
+
+    fn quit_early(&self) -> bool {
+        self.terminal.is_some() && self.launched.elapsed() < std::time::Duration::from_secs(2)
+    }
+
     fn stop(&mut self) -> Result<()> {
         if self.is_running()? {
-            self.signal(libc::SIGTERM)?;
+            // Interactive shells ignore SIGTERM.
+            let signal = if self.terminal.is_some() {
+                libc::SIGHUP
+            } else {
+                libc::SIGTERM
+            };
+            self.signal(signal)?;
         }
         Ok(())
     }
@@ -178,6 +215,9 @@ impl Drop for MacGroup {
     fn drop(&mut self) {
         if let Err(e) = crate::Governor::activate(self) {
             eprintln!("Could not restore process priority: {e}");
+        }
+        if let Some(terminal) = &self.terminal {
+            terminal.shutdown();
         }
         if self.hidden
             && !self.exited

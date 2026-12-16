@@ -1,5 +1,6 @@
 //! Native process ownership. Only newly launched apps can become containers.
 #![deny(missing_docs)]
+pub mod terminal;
 #[cfg(target_os = "windows")]
 mod win;
 #[cfg(target_os = "windows")]
@@ -93,6 +94,10 @@ pub trait ProcessContainer: WindowOrchestrator + Sized {
     /// The launch ended almost at once, perhaps because another instance took it over.
     fn quit_early(&self) -> bool {
         false
+    }
+    /// Built-in terminal running this profile, if it uses one.
+    fn terminal(&self) -> Option<&terminal::Terminal> {
+        None
     }
 }
 

@@ -22,11 +22,35 @@ On Windows, application windows appear inside panes. They stay separate processe
 
 If an app passes the launch to an instance that is already running, as browsers do, Oxdeck docks the new window only. It cannot freeze or measure that app. If the running instance opens no new window, close it first or give the profile its own data directory, for example `--user-data-dir` for Chrome and VS Code.
 
+## Terminals
+
+Click **>_** in the explorer, or press `Ctrl+B` then `%`, to open a shell inside a pane. It uses PowerShell 7 if installed, else Windows PowerShell, or your login shell on macOS. Console programs you add run in a built-in terminal too. Change this per profile with **Run in a built-in terminal**.
+
+Press `Ctrl+B`, release it, then press a key:
+
+| Key | Action |
+| --- | --- |
+| `%` `"` | New terminal to the right or below |
+| `c` | New terminal tab |
+| Arrows, `o` | Move between panes |
+| `Ctrl`+arrows | Resize the pane |
+| `n` `p` | Next or previous tab |
+| `z` `x` | Maximize or close the pane |
+| `1`-`9` | Switch workspace |
+| `Ctrl+B` | Send `Ctrl+B` to the terminal |
+| `?` | Show these keys |
+
+While another app's pane has the keyboard, use `Ctrl+Alt+B` as the prefix (`Ctrl+Option+B` on macOS). This needs **Shortcuts** to be on. `Ctrl+B` itself stays free for apps such as VS Code.
+
+Drag to select, `Ctrl+C` or right-click to copy, `Ctrl+V` or right-click to paste. Without a selection `Ctrl+C` interrupts. Hold Shift to select in programs that use the mouse. Programs cannot read or write the clipboard themselves. Chinese, Japanese and Korean characters are not displayed yet.
+
+Terminals end when Oxdeck closes, unlike other apps, so it asks first. `exit` closes the pane and removes a terminal you did not customize. Hidden terminals run at reduced priority like other hidden apps.
+
 See [docs/panes-design.md](docs/panes-design.md) for the reasoning.
 
 ## Stopping
 
-**Stop** requests confirmation. Windows terminates the job, while macOS sends SIGTERM to the process group. Save work first. Closing the deck detaches without stopping applications. On restart, the deck loads profiles and does not adopt previously launched processes.
+**Stop** requests confirmation. Windows terminates the job, while macOS sends SIGTERM to the process group. Save work first. Closing the deck detaches without stopping applications, except built-in terminals. On restart, the deck loads profiles and does not adopt previously launched processes.
 
 ## Storage
 

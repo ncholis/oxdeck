@@ -18,21 +18,33 @@ const DIGITS: [Code; 9] = [
 fn key(code: Code) -> HotKey {
     HotKey::new(Some(Modifiers::ALT), code)
 }
+/// Reaches pane keys while another application has the keyboard.
+fn prefix() -> HotKey {
+    HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyB)
+}
 
 // Native registrations must live on the window event loop thread.
 #[derive(Default)]
 pub struct Shortcuts {
     manager: Option<GlobalHotKeyManager>,
     registered: Vec<HotKey>,
+    /// Bit 0 is the pane prefix, the others are workspace digits.
     slots: u16,
     pub error: Option<String>,
 }
 impl Shortcuts {
-    pub fn connect(&self, dispatch: impl Fn(u8) + Send + Sync + 'static) {
+    pub fn connect(
+        &self,
+        dispatch: impl Fn(u8) + Send + Sync + 'static,
+        summon: impl Fn() + Send + Sync + 'static,
+    ) {
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-            if event.state == HotKeyState::Pressed
-                && let Some(i) = DIGITS.iter().position(|&code| key(code).id() == event.id)
-            {
+            if event.state != HotKeyState::Pressed {
+                return;
+            }
+            if event.id == prefix().id() {
+                summon();
+            } else if let Some(i) = DIGITS.iter().position(|&code| key(code).id() == event.id) {
                 dispatch(i as u8 + 1);
             }
         }));
@@ -43,7 +55,7 @@ impl Shortcuts {
                 .workspaces
                 .iter()
                 .filter_map(|w| w.hotkey_slot)
-                .fold(0u16, |bits, n| bits | (1 << n))
+                .fold(1u16, |bits, n| bits | (1 << n))
         } else {
             0
         };
@@ -62,9 +74,13 @@ impl Shortcuts {
             }
         }
         let Some(manager) = &self.manager else { return };
-        for (i, code) in DIGITS.into_iter().enumerate() {
-            let k = key(code);
-            let enabled = slots & (1 << (i + 1)) != 0;
+        let digits = DIGITS.into_iter().enumerate().map(|(i, code)| {
+            let label = format!("{}+{}", crate::style::modifier(), i + 1);
+            (i + 1, key(code), label)
+        });
+        let summon = format!("Ctrl+{}+B", crate::style::modifier());
+        for (bit, k, label) in digits.chain([(0, prefix(), summon)]) {
+            let enabled = slots & (1 << bit) != 0;
             if self.registered.contains(&k) == enabled {
                 continue;
             }
@@ -77,11 +93,7 @@ impl Shortcuts {
                 Ok(()) if enabled => self.registered.push(k),
                 Ok(()) => self.registered.retain(|old| *old != k),
                 Err(e) => {
-                    self.error = Some(format!(
-                        "{}+{} unavailable: {e}",
-                        crate::style::modifier(),
-                        i + 1
-                    ))
+                    self.error = Some(format!("{label} unavailable: {e}"));
                 }
             }
         }

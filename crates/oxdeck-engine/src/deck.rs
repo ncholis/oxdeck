@@ -1,6 +1,8 @@
 use super::{Arrangement, Command, EngineError, Snapshot};
 use oxdeck_core::{AppCard, AppLifecycleState as State, ConfigStore, DeckConfig};
-use oxdeck_pal::{Governor, IconExtractor, PalError, Supervisor, resolve_application};
+use oxdeck_pal::{
+    Governor, IconExtractor, PalError, Supervisor, resolve_application, terminal::is_console,
+};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -39,6 +41,7 @@ impl<C: Governor + IconExtractor> Deck<C> {
                 telemetry: HashMap::new(),
                 memory_load: None,
                 windows: HashMap::new(),
+                terminals: HashMap::new(),
                 focused: None,
                 ipc_error: None,
                 shortcut_error: None,
@@ -83,8 +86,18 @@ impl<C: Governor + IconExtractor> Deck<C> {
                 let mut next = (**config).clone();
                 for path in paths {
                     resolve_application(&path)?;
-                    next.cards.push(AppCard::new(ws, path));
+                    let terminal = is_console(&path);
+                    next.cards.push(AppCard {
+                        terminal,
+                        ..AppCard::new(ws, path)
+                    });
                 }
+                self.commit(next)
+            }
+            AddProfile(card) => {
+                resolve_application(&card.executable_path)?;
+                let mut next = (**config).clone();
+                next.cards.push(card);
                 self.commit(next)
             }
             SaveProfile(card) => {
@@ -165,6 +178,9 @@ impl<C: Governor + IconExtractor> Deck<C> {
                 }
                 // Prime the CPU counter so the first published interval has a baseline.
                 let _ = container.sample();
+                if let Some(terminal) = container.terminal() {
+                    self.view.terminals.insert(id, terminal.clone());
+                }
                 self.containers.insert(id, container);
                 self.view.running.insert(id, state);
                 Ok(())
@@ -242,12 +258,17 @@ impl<C: Governor + IconExtractor> Deck<C> {
                 self.deadlines.remove(id);
                 self.view.telemetry.remove(id);
                 self.view.windows.remove(id);
+                let terminal = self.view.terminals.remove(id).is_some();
                 self.view.notices.remove(id);
                 if app.quit_early() {
                     self.view.notices.insert(
                         *id,
-                        "Closed right away. If it is already open outside Oxdeck, close it there first."
-                            .into(),
+                        if terminal {
+                            "The command ended right away. Check its path and arguments."
+                        } else {
+                            "Closed right away. If it is already open outside Oxdeck, close it there first."
+                        }
+                        .into(),
                     );
                 }
                 if let Some(mut state) = self.view.running.remove(id)

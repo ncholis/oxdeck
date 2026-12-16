@@ -2,9 +2,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod editor;
+mod keys;
 mod panes;
 mod shortcuts;
 mod style;
+mod terminal;
 #[cfg(test)]
 mod tests;
 
@@ -18,7 +20,14 @@ use oxdeck_core::{AppCard, ConfigStore, Workspace};
 use oxdeck_engine::{Command, Engine, Snapshot};
 use oxdeck_pal::{Dock, Icon};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use style::*;
 use uuid::Uuid;
 
@@ -54,7 +63,12 @@ fn main() -> Result<()> {
                         Ok(RawWindowHandle::Win32(h)) => Some(Dock::new(h.hwnd.get())),
                         _ => None,
                     };
-                    app.shortcuts.connect(app.engine.shortcuts());
+                    let summon = Arc::clone(&app.summoned);
+                    let ctx = cc.egui_ctx.clone();
+                    app.shortcuts.connect(app.engine.shortcuts(), move || {
+                        summon.store(true, Ordering::Release);
+                        ctx.request_repaint();
+                    });
                     Ok(Box::new(app))
                 }
                 Err(error) => Ok(Box::new(StartupError(format!(
@@ -98,6 +112,14 @@ struct DeckApp {
     pending: Option<u64>,
     /// Profiles that existed before an import, to open the new one when it finishes.
     importing: Option<Vec<Uuid>>,
+    /// Where the next new profile opens.
+    place_new: panes::Place,
+    /// `Ctrl+B` was pressed and a command key is expected.
+    prefix: bool,
+    /// Set by the global shortcut for the prefix.
+    summoned: Arc<AtomicBool>,
+    /// The user agreed to end running terminals.
+    quitting: bool,
     panes: panes::Panes,
 }
 
@@ -114,12 +136,16 @@ impl DeckApp {
             hint: None,
             pending: None,
             importing: None,
+            place_new: panes::Place::Open,
+            prefix: false,
+            summoned: Default::default(),
+            quitting: false,
             panes,
         }
     }
 
     fn submit(&mut self, view: &Snapshot, cmd: Command) {
-        if let Command::Import(..) = cmd {
+        if let Command::Import(..) | Command::AddProfile(_) = cmd {
             self.importing = Some(view.config.cards.iter().map(|c| c.id).collect());
         }
         match self.engine.send(cmd) {
@@ -160,6 +186,20 @@ impl DeckApp {
             if glyph(ui, Glyph::Plus, "New workspace").clicked() {
                 self.dialog = Some(Dialog::workspace(Workspace::new("", "#F74C00")));
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (text, ink) = if self.prefix {
+                    (
+                        "Ctrl+B   %  \"  split   arrows move   z zoom   x close   ? help",
+                        AMBER,
+                    )
+                } else {
+                    ("Ctrl+B ? for keys", INK_3)
+                };
+                let label = egui::Label::new(RichText::new(text).size(11.5).color(ink));
+                if ui.add(label.sense(Sense::click())).clicked() {
+                    self.dialog = Some(Dialog::Keys);
+                }
+            });
         });
     }
 
@@ -254,13 +294,14 @@ impl DeckApp {
             self.pending = None;
             self.error.clone_from(&view.error);
             let before = self.importing.take();
+            let place = std::mem::replace(&mut self.place_new, panes::Place::Open);
             if self.error.is_none() {
                 self.dialog = None;
                 let mut cards = view.config.cards.iter();
                 if let Some(before) = before
                     && let Some(card) = cards.rfind(|c| !before.contains(&c.id))
                 {
-                    self.open(ctx, &view, card, panes::Place::Open);
+                    self.open(ctx, &view, card, place);
                 }
             }
         }
@@ -269,6 +310,20 @@ impl DeckApp {
         self.textures
             .retain(|path, _| view.icons.contains_key(path));
         self.panes.refresh(&view);
+        self.ended_terminals(&view);
+        if self.summoned.swap(false, Ordering::Acquire) {
+            if let Some(dock) = &self.dock {
+                dock.activate_host();
+            }
+            self.prefix = true;
+        } else {
+            self.prefix_keys(ctx, &view);
+        }
+        let running = view.terminals.len();
+        if running > 0 && !self.quitting && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.dialog = Some(Dialog::Quit(running));
+        }
         let files = ctx.input_mut(|i| {
             i.raw
                 .dropped_files
@@ -315,6 +370,11 @@ impl DeckApp {
                     self.error = None;
                 }
                 editor::Action::Send(cmd) => self.submit(&view, cmd),
+                editor::Action::Quit => {
+                    self.quitting = true;
+                    self.dialog = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
                 editor::Action::None => {}
             }
         }

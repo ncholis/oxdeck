@@ -10,12 +10,17 @@ pub enum Dialog {
     Profile(Box<Profile>),
     Workspace(Workspace),
     Stop(Uuid, String),
+    /// Closing Oxdeck would end this many terminals.
+    Quit(usize),
+    /// Pane key reference.
+    Keys,
 }
 
 pub enum Action {
     None,
     Cancel,
     Send(Command),
+    Quit,
 }
 
 pub struct Profile {
@@ -172,6 +177,8 @@ impl Dialog {
                         Self::Workspace(_) => ("Workspace", "Save"),
                         Self::Stop(..) => ("Stop application?", "Stop"),
                         Self::Profile(_) => ("Edit profile", "Save changes"),
+                        Self::Quit(_) => ("Close Oxdeck?", "Close"),
+                        Self::Keys => ("Pane keys", ""),
                     };
                     ui.label(RichText::new(heading).strong().size(19.));
                     egui::ScrollArea::vertical()
@@ -184,14 +191,20 @@ impl Dialog {
                     // One row high, else it fills the height left by a taller dialog.
                     let row = egui::vec2(ui.available_width(), 30.);
                     ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-                        let submit = if matches!(self, Self::Stop(..)) {
+                        if matches!(self, Self::Keys) {
+                            if ui.add(button("Close")).clicked() {
+                                action = Action::Cancel;
+                            }
+                            return;
+                        }
+                        let submit = if matches!(self, Self::Stop(..) | Self::Quit(_)) {
                             primary(confirm).fill(WARN)
                         } else {
                             primary(confirm)
                         };
                         if ui.add(submit).clicked() {
                             match self.command() {
-                                Ok(cmd) => action = Action::Send(cmd),
+                                Ok(result) => action = result,
                                 Err(e) => *error = Some(e),
                             }
                         }
@@ -308,12 +321,42 @@ impl Dialog {
                         "Auto-freeze when idle in the background",
                     );
                 }
+                ui.checkbox(&mut profile.card.terminal, "Run in a built-in terminal");
                 profile.fields(ui);
                 if view.running.contains_key(&profile.card.id) {
                     ui.label(
                         "Launch arguments, directory and environment apply on the next launch.",
                     );
                 }
+            }
+            Self::Quit(count) => {
+                let what = if *count == 1 {
+                    "1 terminal".to_owned()
+                } else {
+                    format!("{count} terminals")
+                };
+                ui.label(format!(
+                    "This ends {what} and everything running inside. Other apps stay open."
+                ));
+            }
+            Self::Keys => {
+                ui.label(RichText::new("Press Ctrl+B, release it, then press:").color(INK_2));
+                egui::Grid::new("keys").spacing([24., 6.]).show(ui, |ui| {
+                    for (key, action) in crate::keys::HELP {
+                        ui.label(RichText::new(key).monospace().color(AMBER));
+                        ui.label(action);
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(4.);
+                let chord = format!("Ctrl+{}+B", modifier());
+                ui.label(
+                    RichText::new(format!(
+                        "From another app, press {chord} instead. It needs Shortcuts to be on."
+                    ))
+                    .size(12.)
+                    .color(INK_2),
+                );
             }
             Self::Stop(_, name) => {
                 ui.label(format!(
@@ -323,8 +366,10 @@ impl Dialog {
         }
     }
 
-    fn command(&self) -> Result<Command, String> {
-        Ok(match self {
+    fn command(&self) -> Result<Action, String> {
+        Ok(Action::Send(match self {
+            Self::Quit(_) => return Ok(Action::Quit),
+            Self::Keys => return Ok(Action::Cancel),
             Self::Add(ws, path) => Command::Import(*ws, vec![path.trim().trim_matches('"').into()]),
             Self::Profile(profile) => Command::SaveProfile(profile.save()?),
             Self::Workspace(ws) => {
@@ -336,6 +381,6 @@ impl Dialog {
                 Command::SaveWorkspace(ws)
             }
             Self::Stop(id, _) => Command::StopApp(*id),
-        })
+        }))
     }
 }
