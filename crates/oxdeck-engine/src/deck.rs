@@ -1,7 +1,10 @@
-use super::{Command, EngineError, Snapshot};
+use super::{Arrangement, Command, EngineError, Snapshot};
 use oxdeck_core::{AppCard, AppLifecycleState as State, ConfigStore, DeckConfig};
 use oxdeck_pal::{Governor, IconExtractor, PalError, Supervisor, resolve_application};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, EngineError>;
@@ -11,6 +14,7 @@ pub(super) struct Deck<C> {
     pub(super) containers: HashMap<Uuid, C>,
     pub(super) supervisor: Supervisor,
     pub(super) deadlines: HashMap<Uuid, tokio::time::Instant>,
+    pub(super) visible: HashSet<Uuid>,
     pub view: Snapshot,
 }
 
@@ -27,12 +31,15 @@ impl<C: Governor + IconExtractor> Deck<C> {
             containers: HashMap::new(),
             supervisor: Supervisor::default(),
             deadlines: HashMap::new(),
+            visible: HashSet::new(),
             view: Snapshot {
                 config: Arc::new(config),
                 selected,
                 running: HashMap::new(),
                 telemetry: HashMap::new(),
                 memory_load: None,
+                windows: HashMap::new(),
+                focused: None,
                 ipc_error: None,
                 shortcut_error: None,
                 icons: HashMap::new(),
@@ -104,6 +111,12 @@ impl<C: Governor + IconExtractor> Deck<C> {
                 }
                 let mut next = (**config).clone();
                 next.cards.retain(|c| c.id != id);
+                for ws in &mut next.workspaces {
+                    ws.layout = ws
+                        .layout
+                        .take()
+                        .and_then(|l| l.retain_apps(&|app| app != id));
+                }
                 self.commit(next)
             }
             EnableHotkeys(enabled) => {
@@ -111,11 +124,13 @@ impl<C: Governor + IconExtractor> Deck<C> {
                 next.global_hotkeys = enabled;
                 self.commit(next)
             }
-            SaveWorkspace(ws) => {
+            SaveWorkspace(mut ws) => {
                 let mut next = (**config).clone();
                 let id = ws.id;
                 let creating = !next.workspaces.iter().any(|w| w.id == id);
                 if let Some(entry) = next.workspaces.iter_mut().find(|w| w.id == id) {
+                    // The dialog may hold an older pane tree.
+                    ws.layout = entry.layout.take();
                     *entry = ws;
                 } else {
                     next.workspaces.push(ws);
@@ -141,6 +156,7 @@ impl<C: Governor + IconExtractor> Deck<C> {
                     .ok_or(EngineError::Action("Unknown profile"))?;
                 let mut state = State::Stopped;
                 state.transition(State::Active)?;
+                self.view.notices.remove(&id);
                 let mut container = C::launch(card)?;
                 if C::CAN_FREEZE
                     && let Err(e) = container.sample_activity()
@@ -165,13 +181,14 @@ impl<C: Governor + IconExtractor> Deck<C> {
             FocusApp(id) => self.window(id, true),
             MinimizeApp(id) => self.window(id, false),
             ToggleFreeze(id) => self.toggle(id),
-            SwitchWorkspace(ws) | MinimizeWorkspace(ws) => {
+            SwitchWorkspace(ws) => {
                 if !config.workspaces.iter().any(|w| w.id == ws) {
                     return Err(EngineError::Action("Unknown workspace"));
                 }
-                let switch = matches!(cmd, SwitchWorkspace(_));
-                if switch {
-                    self.view.selected = ws;
+                self.view.selected = ws;
+                if C::CAN_DOCK {
+                    // The UI places and parks docked windows itself.
+                    return Ok(());
                 }
                 let cards = Arc::clone(config);
                 let mut failure = None;
@@ -179,12 +196,7 @@ impl<C: Governor + IconExtractor> Deck<C> {
                 for focus in [false, true] {
                     for card in &cards.cards {
                         let target = card.workspace_id == ws;
-                        let should_visit = if switch {
-                            target == focus
-                        } else {
-                            target && !focus
-                        };
-                        if !should_visit || !self.containers.contains_key(&card.id) {
+                        if target != focus || !self.containers.contains_key(&card.id) {
                             continue;
                         }
                         match self.window(card.id, focus) {
@@ -229,7 +241,15 @@ impl<C: Governor + IconExtractor> Deck<C> {
             Ok(false) => {
                 self.deadlines.remove(id);
                 self.view.telemetry.remove(id);
+                self.view.windows.remove(id);
                 self.view.notices.remove(id);
+                if app.quit_early() {
+                    self.view.notices.insert(
+                        *id,
+                        "Closed right away. If it is already open outside Oxdeck, close it there first."
+                            .into(),
+                    );
+                }
                 if let Some(mut state) = self.view.running.remove(id)
                     && let Err(e) = state.transition(State::Stopped)
                 {
@@ -244,6 +264,51 @@ impl<C: Governor + IconExtractor> Deck<C> {
         });
         let changed = error != self.view.monitor_error || before != self.containers.len();
         self.view.monitor_error = error;
-        changed | self.check_recovery()
+        changed | self.find_windows(false) | self.check_recovery()
+    }
+
+    /// Look for missing main windows, or refresh all of them.
+    pub(super) fn find_windows(&mut self, refresh: bool) -> bool {
+        if !C::CAN_DOCK {
+            return false;
+        }
+        let mut changed = false;
+        for (id, app) in &mut self.containers {
+            if !refresh && self.view.windows.contains_key(id) {
+                continue;
+            }
+            // A failed lookup is retried on the next tick.
+            let window = app.window().unwrap_or(None);
+            if self.view.windows.get(id) != window.as_ref() {
+                changed = true;
+                match window {
+                    Some(window) => self.view.windows.insert(*id, window),
+                    None => self.view.windows.remove(id),
+                };
+            }
+        }
+        changed
+    }
+
+    pub fn arrange(&mut self, next: Arrangement) -> Result<()> {
+        let before = std::mem::replace(&mut self.visible, next.visible);
+        let ids: Vec<_> = self.containers.keys().copied().collect();
+        let mut result = Ok(());
+        for id in ids {
+            let change = match (before.contains(&id), self.visible.contains(&id)) {
+                (false, true) => self.foreground(id),
+                (true, false) if self.view.focused != Some(id) => self.background(id),
+                _ => Ok(()),
+            };
+            result = result.and(change);
+        }
+        let mut config = (*self.view.config).clone();
+        for ws in &mut config.workspaces {
+            ws.layout = next.layouts.get(&ws.id).cloned();
+        }
+        if config != *self.view.config {
+            self.commit(config)?;
+        }
+        result
     }
 }

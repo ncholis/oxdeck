@@ -15,6 +15,7 @@ eframe.workspace = true
 oxdeck-core.workspace = true
 oxdeck-engine.workspace = true
 oxdeck-pal.workspace = true
+raw-window-handle.workspace = true
 uuid.workspace = true
 
 [build-dependencies]

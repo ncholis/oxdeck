@@ -13,7 +13,10 @@ use windows::{
         Foundation::{HANDLE, NTSTATUS},
         System::{
             JobObjects::*,
-            ProcessStatus::{EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+            ProcessStatus::{
+                EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+                PROCESS_MEMORY_COUNTERS_EX2,
+            },
             SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::*,
         },
@@ -26,7 +29,7 @@ pub(super) struct Policy {
     measurement: Option<Sample>,
     lease: Option<Lease>,
     throttled: HashSet<usize>,
-    frozen: bool,
+    pub(super) frozen: bool,
     previous: Option<Sample>,
     latest: Option<Sample>,
 }
@@ -182,6 +185,9 @@ impl WinJobContainer {
         if let Err(e) = self.schedule_members(false) {
             eprintln!("Recovery: {e}");
         }
+        if let Ok(pids) = self.pids() {
+            super::dock::unpark(&pids);
+        }
     }
 
     fn counters(&self) -> Result<Sample> {
@@ -215,13 +221,23 @@ impl crate::TelemetryProvider for WinJobContainer {
         let mut ram_bytes = 0u64;
         for &pid in &pids {
             self.member(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, |h| {
-                let mut info = PROCESS_MEMORY_COUNTERS::default();
-                let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-                // SAFETY: h is a verified job member with query/read rights. info spans size bytes.
-                unsafe {
-                    GetProcessMemoryInfo(h, &mut info, size)?;
+                // Browsers share most pages between processes. Private pages are what
+                // closing the app would free, and what Task Manager shows.
+                let mut info = PROCESS_MEMORY_COUNTERS_EX2::default();
+                let size = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+                // SAFETY: h is a verified job member with query/read rights. info spans size
+                // bytes and starts with the basic counters.
+                let private = unsafe { GetProcessMemoryInfo(h, (&raw mut info).cast(), size) };
+                let mut bytes = info.PrivateWorkingSetSize;
+                if private.is_err() {
+                    // Windows 10 before 22H2 only knows the basic structure.
+                    let mut info = PROCESS_MEMORY_COUNTERS::default();
+                    let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+                    // SAFETY: as above, for the basic structure.
+                    unsafe { GetProcessMemoryInfo(h, &mut info, size)? };
+                    bytes = info.WorkingSetSize;
                 }
-                ram_bytes = ram_bytes.saturating_add(info.WorkingSetSize as u64);
+                ram_bytes = ram_bytes.saturating_add(bytes as u64);
                 Ok(())
             })?;
         }
@@ -280,6 +296,10 @@ impl SafetyInspector for WinJobContainer {
 impl Governor for WinJobContainer {
     const CAN_FREEZE: bool = true;
     fn contains_pid(&self, pid: u32) -> Result<bool> {
+        // The process is shared with windows Oxdeck does not own, so compare windows.
+        if let Some(id) = self.claimed {
+            return Ok(super::dock::in_front(id));
+        }
         Ok(self.pids()?.contains(&(pid as usize)))
     }
 

@@ -1,7 +1,7 @@
 //! Oxide rack: graphite metal, one ember accent, and a heat scale for lifecycle state.
 use eframe::egui::{
     self, Align2, Button, Color32, Context, FontId, Frame, Margin, Rect, Response, RichText, Sense,
-    Shape, Stroke, TextStyle, Ui, pos2, text::LayoutJob, vec2,
+    Stroke, TextStyle, Ui, text::LayoutJob, vec2,
 };
 use oxdeck_core::{AppLifecycleState as State, Workspace};
 
@@ -194,42 +194,6 @@ pub fn monogram(ui: &mut Ui, label: &str, size: f32) {
     );
 }
 
-/// Governor gear: four heat segments, the current state lit.
-pub fn gear(ui: &mut Ui, state: State) -> Response {
-    let (name, tone) = thermal(state);
-    let lit = match state {
-        State::Stopped => None,
-        State::Active => Some(0),
-        State::Background => Some(1),
-        State::Frozen => Some(2),
-        State::Reclaimed => Some(3),
-    };
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.;
-        let (rect, _) = ui.allocate_exact_size(vec2(4. * 9. + 3. * 3., 14.), Sense::hover());
-        for (i, seg) in [EMBER, AMBER, FROST, ASH].into_iter().enumerate() {
-            let x = rect.left() + i as f32 * 12.;
-            let on = lit == Some(i);
-            let r = Rect::from_min_size(
-                pos2(x, rect.center().y - if on { 3. } else { 2. }),
-                vec2(9., if on { 6. } else { 4. }),
-            );
-            ui.painter().rect_filled(
-                r,
-                1.5,
-                if on {
-                    seg
-                } else {
-                    seg.gamma_multiply(if lit.is_some() { 0.18 } else { 0.14 })
-                },
-            );
-        }
-        ui.label(RichText::new(name).monospace().size(11.).color(tone));
-    })
-    .response
-    .on_hover_text("Governor: Active → Eco → Frozen → Reclaimed")
-}
-
 /// Thin horizontal meter on a recessed track.
 pub fn meter(ui: &mut Ui, width: f32, fraction: f32, tone: Color32) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 14.), Sense::hover());
@@ -241,15 +205,6 @@ pub fn meter(ui: &mut Ui, width: f32, fraction: f32, tone: Color32) -> Response 
         ui.painter().rect_filled(fill, 2, tone);
     }
     response
-}
-
-/// A value with a quieter unit, in tabular monospace.
-pub fn stat(ui: &mut Ui, value: &str, unit: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.;
-        ui.label(RichText::new(value).monospace().color(INK));
-        ui.label(RichText::new(unit).monospace().size(11.).color(INK_3));
-    });
 }
 
 pub fn banner(ui: &mut Ui, message: &str) {
@@ -264,97 +219,47 @@ pub fn banner(ui: &mut Ui, message: &str) {
         });
 }
 
-/// Empty rack slot, drawn dashed: the place a new module docks.
-pub fn slot(ui: &mut Ui, empty: bool, hovering: bool) -> Response {
-    let h = if empty {
-        (ui.available_height() - 4.).max(200.)
-    } else {
-        56.
-    };
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-    let active = hovering || response.hovered() || response.has_focus();
+/// Small drawn icons. The bundled font has no matching glyphs.
+#[derive(Clone, Copy)]
+pub enum Glyph {
+    Right,
+    Below,
+    Zoom,
+    Close,
+    Plus,
+}
+
+pub fn glyph(ui: &mut Ui, kind: Glyph, label: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(24., 22.), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let lit = response.hovered() || response.has_focus();
+    if lit {
+        ui.painter().rect_filled(rect, 5, rgb(31, 37, 49));
+    }
+    let stroke = Stroke::new(1.2_f32, if lit { INK } else { INK_2 });
     let p = ui.painter();
-    if active {
-        p.rect_filled(rect, 10, EMBER.gamma_multiply(0.05));
-    }
-    let r = rect.shrink(1.);
-    let edge = if active {
-        EMBER.gamma_multiply(0.8)
-    } else {
-        SEAM_STRONG
-    };
-    p.extend(Shape::dashed_line(
-        &[
-            r.left_top(),
-            r.right_top(),
-            r.right_bottom(),
-            r.left_bottom(),
-            r.left_top(),
-        ],
-        Stroke::new(1_f32, edge),
-        6.,
-        5.,
-    ));
-    let c = rect.center();
-    let ink = if active { EMBER } else { INK_2 };
-    if empty {
-        // Three stacked modules, the top one sliding in.
-        for i in 0..3 {
-            let k = i as f32;
-            let m = Rect::from_center_size(c + vec2(0., -54. + k * 12.), vec2(88., 8.));
-            p.rect_filled(
-                m,
-                2,
-                if i == 0 {
-                    ink.gamma_multiply(0.9)
-                } else {
-                    SEAM_STRONG
-                },
-            );
+    let r = Rect::from_center_size(rect.center(), vec2(11., 11.));
+    let c = r.center();
+    match kind {
+        Glyph::Right | Glyph::Below | Glyph::Zoom => {
+            p.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Middle);
+            match kind {
+                Glyph::Right => p.vline(c.x, r.y_range(), stroke),
+                Glyph::Below => p.hline(r.x_range(), c.y, stroke),
+                _ => p.rect_filled(r.shrink(3.), 0, stroke.color),
+            };
         }
-        let title = if hovering {
-            "Release to dock"
-        } else {
-            "Drop an app onto the rack"
-        };
-        p.text(
-            c + vec2(0., -4.),
-            Align2::CENTER_CENTER,
-            title,
-            FontId::proportional(17.),
-            if active { EMBER } else { INK },
-        );
-        let tip = if cfg!(windows) {
-            "Drag an .exe from Explorer, or click to enter a path"
-        } else {
-            "Drag an .app or binary here, or click to enter a path"
-        };
-        p.text(
-            c + vec2(0., 20.),
-            Align2::CENTER_CENTER,
-            tip,
-            FontId::proportional(13.),
-            INK_3,
-        );
-        p.text(
-            c + vec2(0., 44.),
-            Align2::CENTER_CENTER,
-            "Drop the same app twice for separate profiles",
-            FontId::proportional(12.),
-            INK_3,
-        );
-    } else {
-        p.text(
-            c,
-            Align2::CENTER_CENTER,
-            if hovering {
-                "Release to dock"
-            } else {
-                "Drop apps here, or click to add by path"
-            },
-            FontId::proportional(13.),
-            ink,
-        );
+        Glyph::Close => {
+            let r = r.shrink(1.);
+            p.line_segment([r.left_top(), r.right_bottom()], stroke);
+            p.line_segment([r.right_top(), r.left_bottom()], stroke);
+        }
+        Glyph::Plus => {
+            p.vline(c.x, r.y_range(), stroke);
+            p.hline(r.x_range(), c.y, stroke);
+        }
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
 }

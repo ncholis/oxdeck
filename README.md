@@ -12,9 +12,19 @@ From the workspace root run
 cargo run --locked -p oxdeck-ui
 ```
 
-Drop an `.exe` on Windows or an `.app` bundle or executable on macOS. **Add app** also accepts an absolute path. Dropping the same application again creates an independent profile. Use **Edit** on each card to set a label, working directory, literal arguments (one per row) and environment overrides. Changes to running profiles apply on the next launch.
+Click **+** in the explorer to add an application by absolute path, or drop an `.exe` on Windows or an `.app` bundle or executable on macOS. It opens in the active pane. Adding the same application again creates an independent profile. Right-click it in the explorer to edit its label, working directory, literal arguments (one per row) and environment overrides. Changes to running profiles apply on the next launch.
 
-**Launch** creates an isolated job or process group. Selecting a workspace in the sidebar minimizes or hides other workspaces and requests activation for the selected workspace. **Focus** and **Minimize** need a window owned by the group. External terminal hosts, headless tools and apps that forward launches to an existing instance may have no controllable window. Oxdeck never attaches to that other instance.
+## Panes
+
+Each tab across the top is a workspace with its own pane layout, saved automatically. Right-click a tab for its settings. In a pane header, split right or below, maximize, or hide the pane. Drag the space between panes to resize them. Drag an app from the explorer or a pane header onto another pane: the edges split it and the middle adds a tab.
+
+On Windows, application windows appear inside panes. They stay separate processes that keep running if Oxdeck closes or crashes, and only Oxdeck appears in Alt+Tab. Panes respect each app's minimum size. When the window is too small, the least recently used pane folds into its neighbour as a tab and returns when there is room. Apps running as administrator cannot be docked. On macOS, panes currently hold app controls instead of windows.
+
+If an app passes the launch to an instance that is already running, as browsers do, Oxdeck docks the new window only. It cannot freeze or measure that app. If the running instance opens no new window, close it first or give the profile its own data directory, for example `--user-data-dir` for Chrome and VS Code.
+
+See [docs/panes-design.md](docs/panes-design.md) for the reasoning.
+
+## Stopping
 
 **Stop** requests confirmation. Windows terminates the job, while macOS sends SIGTERM to the process group. Save work first. Closing the deck detaches without stopping applications. On restart, the deck loads profiles and does not adopt previously launched processes.
 
@@ -42,19 +52,19 @@ Each accepted edit is written to a temporary file in the same directory, flushed
 
 ## Resource policies
 
-Foreground events from WinEvent or NSWorkspace restore the focused group and move other profiles to **ECO**. Windows applies below-normal priority and EcoQoS. macOS requests Darwin background scheduling and uses hide/unhide on workspace changes. Host policy determines CPU placement. A CLI running in an external terminal might not own the foreground window.
+Apps visible in a pane run normally. Foreground events from WinEvent or NSWorkspace move hidden profiles to **ECO**. Windows applies below-normal priority and EcoQoS. macOS requests Darwin background scheduling and uses hide/unhide on workspace changes. Host policy determines CPU placement. A CLI running in an external terminal might not own the foreground window.
 
-Windows **Freeze** and optional per-profile auto-freeze share the same checks. The default delay is 300 seconds. Edit a workspace to override it. Oxdeck keeps the job running while audio is active, the job is in front, measurements are unavailable, writes reach 64 KiB/s or CPU reaches 1% of a core. Job I/O counters aggregate writes and do not identify every network transfer. Leave auto-freeze off for background tasks that must continue.
+Windows **Freeze** and optional per-profile auto-freeze share the same checks. The default delay is 300 seconds. Edit a workspace to override it. Visible panes never freeze. Oxdeck keeps the job running while audio is active, the job is in front, measurements are unavailable, writes reach 64 KiB/s or CPU reaches 1% of a core. Job I/O counters aggregate writes and do not identify every network transfer. Leave auto-freeze off for background tasks that must continue.
 
-**Resume** thaws without raising windows. **Focus** also requests activation. A separate Windows watchdog holds a handle before throttling and restores registered jobs if the deck exits unexpectedly. The private NT freeze operation can be unavailable on some Windows versions. There is no thread-by-thread fallback. Killing both the app and its watchdog defeats crash recovery.
+**Resume** thaws without showing the app. Opening its pane also thaws it. A separate Windows watchdog holds a handle before throttling and restores registered jobs if the deck exits unexpectedly. The private NT freeze operation can be unavailable on some Windows versions. There is no thread-by-thread fallback. Killing both the app and its watchdog defeats crash recovery.
 
 Enable memory trimming in the workspace editor. Every two seconds, only frozen jobs in opted-in workspaces are eligible when system memory usage exceeds `ram_pressure_percent` (85 by default). **RECLAIMED** means Windows accepted a working-set trim, with no fixed amount of memory guaranteed. macOS does not suspend or trim applications.
 
 ## Live controls
 
-The initial workspace is **Main**. Use **+** in the sidebar for additional groups. **Settings** assigns a digit to the current workspace. Enable **Shortcuts** at the bottom of the sidebar to register assigned Alt+1–9 (Windows) or Option+1–9 (macOS) even when the deck is minimized. Unassigned digits remain available to other applications.
+The initial workspace is **Main**. Use **+** beside the workspace tabs for additional groups. Workspace settings assign a digit to the current workspace. Enable **Shortcuts** at the bottom of the explorer to register assigned Alt+1–9 (Windows) or Option+1–9 (macOS) even when the deck is minimized. Unassigned digits remain available to other applications.
 
-Running profiles and their workspace show resident memory, CPU and process counts every two seconds. CPU uses 100% per logical core. Summed working sets can count shared pages more than once. Incomplete samples are excluded until the whole group can be measured.
+Running profiles and their workspace show private memory, CPU and process counts every two seconds. CPU uses 100% per logical core. Memory counts private pages only, like Task Manager, so it excludes pages that processes share. Incomplete samples are excluded until the whole group can be measured.
 
 With the UI open, run these in a separate terminal. Replace Main with a workspace name or UUID from status.
 

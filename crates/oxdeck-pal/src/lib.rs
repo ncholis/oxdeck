@@ -3,11 +3,11 @@
 #[cfg(target_os = "windows")]
 mod win;
 #[cfg(target_os = "windows")]
-pub use win::{FocusHook, Supervisor, WinJobContainer as NativeContainer, run_watchdog};
+pub use win::{Dock, FocusHook, Supervisor, WinJobContainer as NativeContainer, run_watchdog};
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-pub use mac::{FocusHook, MacGroup as NativeContainer, Supervisor};
+pub use mac::{Dock, FocusHook, MacGroup as NativeContainer, Supervisor};
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 compile_error!("Oxdeck currently supports Windows and macOS");
@@ -53,12 +53,33 @@ pub enum PalError {
 /// Native operations return typed failures.
 pub type Result<T> = std::result::Result<T, PalError>;
 
+/// Opaque native window identity. Never dereferenced, and checked by the OS on each use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WindowId(pub(crate) isize);
+
+/// An application window that can be placed over a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppWindow {
+    /// Native identity.
+    pub id: WindowId,
+    /// Smallest usable size in physical pixels.
+    pub min: [i32; 2],
+    /// The application does not support resizing.
+    pub fixed: bool,
+}
+
 /// Control windows belonging to this container only.
 pub trait WindowOrchestrator {
     /// Restore visible windows and request foreground activation.
     fn focus(&mut self) -> Result<()>;
     /// Minimize or hide the application's windows.
     fn minimize(&mut self) -> Result<()>;
+    /// Whether [`Dock`] can place this platform's windows over panes.
+    const CAN_DOCK: bool = false;
+    /// Find the application's main window without waiting for it to appear.
+    fn window(&mut self) -> Result<Option<AppWindow>> {
+        Ok(None)
+    }
 }
 
 /// An owned job or process group. Dropping detaches without killing the app.
@@ -69,6 +90,10 @@ pub trait ProcessContainer: WindowOrchestrator + Sized {
     fn is_running(&mut self) -> Result<bool>;
     /// Explicitly terminate the contained application tree.
     fn stop(&mut self) -> Result<()>;
+    /// The launch ended almost at once, perhaps because another instance took it over.
+    fn quit_early(&self) -> bool {
+        false
+    }
 }
 
 /// Unpremultiplied RGBA8 pixels in row-major order.

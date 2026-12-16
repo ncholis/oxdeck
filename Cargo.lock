@@ -1907,6 +1907,7 @@ dependencies = [
  "oxdeck-core",
  "oxdeck-engine",
  "oxdeck-pal",
+ "raw-window-handle",
  "tempfile",
  "uuid",
 ]

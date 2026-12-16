@@ -23,7 +23,7 @@ pub(super) fn foreground() -> u32 {
     pid(unsafe { GetForegroundWindow() })
 }
 
-fn pid(hwnd: HWND) -> u32 {
+pub(super) fn pid(hwnd: HWND) -> u32 {
     let mut id = 0;
     // SAFETY: output is a live DWORD. An invalid window leaves id at zero.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut id)) };

@@ -3,6 +3,7 @@
 #![deny(missing_docs)]
 
 mod config;
+pub mod layout;
 mod lifecycle;
 mod store;
 

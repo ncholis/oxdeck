@@ -14,6 +14,29 @@ use std::{
     process::Child,
 };
 
+/// Placeholder until windows can be positioned through Accessibility.
+pub struct Dock;
+impl Dock {
+    /// Docking is unavailable, so there is nothing to attach to.
+    pub fn new(_: isize) -> Self {
+        Self
+    }
+    /// Report every window as outside.
+    pub fn sync(
+        &mut self,
+        panes: &[(crate::AppWindow, [i32; 4])],
+        _: bool,
+    ) -> Vec<crate::WindowId> {
+        panes.iter().map(|(window, _)| window.id).collect()
+    }
+    /// Nothing is ever in motion.
+    pub fn moving(&self) -> bool {
+        false
+    }
+    /// Activation goes through the process group instead.
+    pub fn activate(&self, _: crate::WindowId) {}
+}
+
 /// Separate POSIX process group created before exec.
 pub struct MacGroup {
     child: Child,

@@ -1,5 +1,6 @@
 use super::{
-    AppCard, PalError, ProcessContainer, Result, WindowOrchestrator, command, resolve_application,
+    AppCard, AppWindow, PalError, ProcessContainer, Result, WindowId, WindowOrchestrator, command,
+    resolve_application,
 };
 use std::{
     io,
@@ -26,10 +27,12 @@ use windows::{
 };
 
 mod audio;
+mod dock;
 mod focus;
 mod governor;
 mod icon;
 mod recovery;
+pub use dock::Dock;
 pub use focus::FocusHook;
 pub use recovery::{Supervisor, run_watchdog};
 #[cfg(test)]
@@ -41,6 +44,9 @@ pub struct WinJobContainer {
     minimized: bool,
     id: uuid::Uuid,
     policy: governor::Policy,
+    main: Option<AppWindow>,
+    handoff: Option<dock::Handoff>,
+    claimed: Option<WindowId>,
 }
 
 // Only an uncommitted launch is rolled back. Once resumed, the job owns membership.
@@ -88,6 +94,7 @@ impl ProcessContainer for WinJobContainer {
         if collision {
             return Err(PalError::Policy("Job already exists"));
         }
+        let handoff = dock::Handoff::new(&binary);
         let child = Suspended {
             child: cmd
                 .creation_flags((CREATE_SUSPENDED | CREATE_NEW_CONSOLE).0)
@@ -100,10 +107,16 @@ impl ProcessContainer for WinJobContainer {
             minimized: false,
             id,
             policy: governor::Policy::default(),
+            main: None,
+            handoff: Some(handoff),
+            claimed: None,
         })
     }
 
     fn is_running(&mut self) -> Result<bool> {
+        if let Some(id) = self.claimed {
+            return Ok(dock::exists(id));
+        }
         let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         // SAFETY: the class, size and writable output refer to the same fixed-size structure.
         unsafe {
@@ -115,10 +128,31 @@ impl ProcessContainer for WinJobContainer {
                 None,
             )?;
         }
-        Ok(info.ActiveProcesses > 0)
+        if info.ActiveProcesses > 0 {
+            return Ok(true);
+        }
+        // Browsers and editors pass the launch to a running instance, then exit.
+        let Some(handoff) = &mut self.handoff else {
+            return Ok(false);
+        };
+        self.claimed = handoff.claim();
+        let waiting = self.claimed.is_some() || handoff.waiting();
+        if self.claimed.is_some() {
+            self.handoff = None;
+        }
+        Ok(waiting)
+    }
+
+    fn quit_early(&self) -> bool {
+        self.handoff.as_ref().is_some_and(dock::Handoff::quit_early)
     }
 
     fn stop(&mut self) -> Result<()> {
+        // The user ended it, so an empty job is not a hand-off.
+        self.handoff = None;
+        if let Some(id) = self.claimed {
+            return dock::close(id);
+        }
         // SAFETY: only this card's job is targeted, on an explicit stop command.
         unsafe { TerminateJobObject(self.handle(), 1)? };
         Ok(())
@@ -174,6 +208,7 @@ impl WinJobContainer {
         let pids = self.pids()?;
         let mut visit = Visit {
             pids: &pids,
+            claimed: self.claimed,
             minimize,
             first: None,
         };
@@ -190,6 +225,7 @@ impl WinJobContainer {
 
 struct Visit<'a> {
     pids: &'a [usize],
+    claimed: Option<WindowId>,
     minimize: bool,
     first: Option<HWND>,
 }
@@ -200,8 +236,9 @@ unsafe extern "system" fn visit_window(hwnd: HWND, data: LPARAM) -> BOOL {
     let mut pid = 0;
     // SAFETY: the enumerated window is borrowed and pid is writable for the call.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    let ours = visit.pids.contains(&(pid as usize)) || visit.claimed == Some(dock::id(hwnd));
     // SAFETY: User32 validates the supplied window handle.
-    if visit.pids.contains(&(pid as usize)) && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+    if ours && unsafe { IsWindowVisible(hwnd) }.as_bool() {
         // SAFETY: only visible windows belonging to this job receive a show command.
         let shown = unsafe {
             if visit.minimize {
@@ -218,6 +255,18 @@ unsafe extern "system" fn visit_window(hwnd: HWND, data: LPARAM) -> BOOL {
 }
 
 impl WindowOrchestrator for WinJobContainer {
+    const CAN_DOCK: bool = true;
+    fn window(&mut self) -> Result<Option<AppWindow>> {
+        // A suspended process cannot answer size queries.
+        if !self.policy.frozen {
+            self.main = match self.claimed {
+                Some(id) => dock::inspect(id, self.main),
+                None => dock::find(&self.pids()?, self.main),
+            };
+        }
+        Ok(self.main)
+    }
+
     fn focus(&mut self) -> Result<()> {
         self.windows(false, true)?;
         self.minimized = false;

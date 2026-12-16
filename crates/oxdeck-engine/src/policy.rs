@@ -94,6 +94,7 @@ impl<C: Governor + IconExtractor> Deck<C> {
             return self.restore_suspended();
         }
         let mut changed = false;
+        let mut focused = None;
         let config = Arc::clone(&self.view.config);
         for card in &config.cards {
             let id = card.id;
@@ -101,8 +102,14 @@ impl<C: Governor + IconExtractor> Deck<C> {
                 continue;
             };
             let result = match app.contains_pid(pid) {
-                Ok(true) => self.foreground(id),
-                Ok(false) if self.view.running.get(&id) == Some(&State::Active) => {
+                Ok(true) => {
+                    focused = Some(id);
+                    self.foreground(id)
+                }
+                Ok(false)
+                    if self.view.running.get(&id) == Some(&State::Active)
+                        && !self.visible.contains(&id) =>
+                {
                     self.background(id)
                 }
                 Ok(false) => continue,
@@ -113,6 +120,8 @@ impl<C: Governor + IconExtractor> Deck<C> {
             }
             changed = true;
         }
+        changed |= self.view.focused != focused;
+        self.view.focused = focused;
         changed
     }
 
@@ -122,6 +131,9 @@ impl<C: Governor + IconExtractor> Deck<C> {
         }
         if !C::CAN_FREEZE || self.view.hook_error.is_some() {
             return Err(EngineError::Action("Safe freeze is unavailable"));
+        }
+        if self.visible.contains(&id) {
+            return Err(EngineError::Action("Hide its pane before freezing"));
         }
         self.background(id)?;
         let app = self
@@ -176,7 +188,7 @@ impl<C: Governor + IconExtractor> Deck<C> {
                 .values()
                 .any(|state| *state == State::Frozen))
         .then_some(load);
-        let mut changed = false;
+        let mut changed = self.find_windows(true);
         for card in &config.cards {
             let id = card.id;
             let Some(&state) = self.view.running.get(&id) else {

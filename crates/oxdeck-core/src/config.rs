@@ -69,6 +69,9 @@ pub struct Workspace {
     pub hotkey_slot: Option<u8>,
     /// Resource overrides.
     pub policy: ResourcePolicy,
+    /// Pane tree. None until the first app is opened.
+    #[serde(default)]
+    pub layout: Option<crate::layout::Pane>,
 }
 
 impl Workspace {
@@ -80,6 +83,7 @@ impl Workspace {
             color_hex: color.into(),
             hotkey_slot: None,
             policy: ResourcePolicy::default(),
+            layout: None,
         }
     }
 }

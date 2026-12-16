@@ -8,10 +8,13 @@ mod policy;
 
 use oxdeck_core::{
     AppCard, AppLifecycleState, ConfigError, ConfigStore, DeckConfig, InvalidTransition, Workspace,
+    layout::Pane,
 };
-use oxdeck_pal::{ActivityHook, FocusHook, Icon, NativeContainer, PalError};
+use oxdeck_pal::{
+    ActivityHook, AppWindow, FocusHook, Icon, NativeContainer, PalError, WindowOrchestrator,
+};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, TryLockError},
     io,
     path::{Path, PathBuf},
@@ -26,6 +29,18 @@ use tokio::{
     time,
 };
 use uuid::Uuid;
+
+/// Whether application windows can be placed over panes on this platform.
+pub const CAN_DOCK: bool = <NativeContainer as WindowOrchestrator>::CAN_DOCK;
+
+/// What the UI currently shows. Only the latest value matters.
+#[derive(Clone, Default, PartialEq)]
+pub struct Arrangement {
+    /// Pane trees by workspace. Workspaces without an entry have no panes.
+    pub layouts: HashMap<Uuid, Pane>,
+    /// Applications visible in a pane. They are neither throttled nor frozen.
+    pub visible: HashSet<Uuid>,
+}
 
 /// Commands never accept arbitrary PIDs or handles.
 pub enum Command {
@@ -51,8 +66,6 @@ pub enum Command {
     StopApp(Uuid),
     /// Minimize other workspaces and restore the selected one.
     SwitchWorkspace(Uuid),
-    /// Minimize every live profile in a workspace.
-    MinimizeWorkspace(Uuid),
 }
 
 /// Immutable view published after commands and observed process exits.
@@ -68,6 +81,10 @@ pub struct Snapshot {
     pub telemetry: HashMap<Uuid, oxdeck_core::TelemetrySnapshot>,
     /// System physical memory in use, percent. Sampled while any profile runs.
     pub memory_load: Option<u8>,
+    /// Main windows that can be placed over panes.
+    pub windows: HashMap<Uuid, AppWindow>,
+    /// Application in the foreground, if it belongs to the deck.
+    pub focused: Option<Uuid>,
     /// Native icon cache shared across duplicate profiles.
     pub icons: HashMap<PathBuf, Arc<Icon>>,
     /// Number of commands completed, including rejected requests.
@@ -129,6 +146,7 @@ pub struct Engine {
     sender: Option<mpsc::Sender<Command>>,
     updates: watch::Receiver<Arc<Snapshot>>,
     shortcut: watch::Sender<u8>,
+    arrangement: watch::Sender<Arrangement>,
     worker: Option<thread::JoinHandle<()>>,
     // Released after Drop has joined the worker and its last save.
     _lock: File,
@@ -157,6 +175,7 @@ enum Event {
     Request(Command),
     CheckProcesses,
     Focus(u32),
+    Arrange,
     Sample,
     Idle,
 }
@@ -172,6 +191,7 @@ impl Engine {
         let mut deck = deck::Deck::<NativeContainer>::load(store)?;
         let runtime = Builder::new_current_thread().enable_all().build()?;
         let (shortcut, mut shortcuts) = watch::channel(0);
+        let (arrangement, mut arranged) = watch::channel(Arrangement::default());
         let (client, mut requests) = mpsc::channel(4);
         let (sender, mut commands) = mpsc::channel(32);
         let (publish, updates) = watch::channel(Arc::new(deck.view.clone()));
@@ -202,6 +222,7 @@ impl Engine {
                             Some(message)=requests.recv()=>Some(Event::Remote(message)),
                             Ok(())=shortcuts.changed()=>Some(Event::Shortcut(*shortcuts.borrow_and_update())),
                             command = commands.recv() => command.map(Event::Request),
+                            Ok(()) = arranged.changed() => Some(Event::Arrange),
                             changed = focus.changed(), if listening => {
                                 listening = changed.is_ok();
                                 Some(Event::Focus(if listening { *focus.borrow_and_update() } else { 0 }))
@@ -212,7 +233,19 @@ impl Engine {
                         }
                     });
                     match event {
-                        None => break,
+                        None => {
+                            // The last divider or tab change may still be waiting.
+                            if arranged.has_changed().is_ok_and(|changed| changed)
+                                && let Err(e) = deck.arrange(arranged.borrow().clone())
+                            {
+                                eprintln!("Could not save the layout: {e}");
+                            }
+                            break;
+                        }
+                        Some(Event::Arrange) => {
+                            let next = arranged.borrow_and_update().clone();
+                            deck.view.error = deck.arrange(next).err().map(|e| e.to_string());
+                        }
                         Some(Event::Remote((request,reply)))=>{
                             if reply.is_closed(){continue}
                             let response=deck.remote(request);
@@ -247,6 +280,7 @@ impl Engine {
         Ok(Self {
             sender: Some(sender),
             shortcut,
+            arrangement,
             updates,
             worker: Some(worker),
             _lock: lock,
@@ -259,6 +293,11 @@ impl Engine {
         move |slot| {
             tx.send_replace(slot);
         }
+    }
+
+    /// Publish the visible panes. Saves changed layouts without blocking the UI.
+    pub fn arrange(&self, next: Arrangement) {
+        self.arrangement.send_replace(next);
     }
 
     /// Queue a request, reporting backpressure instead of dropping it silently.

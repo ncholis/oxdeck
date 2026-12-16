@@ -157,6 +157,9 @@ fn open(id: Uuid) -> Result<WinJobContainer> {
         id,
         minimized: false,
         policy: Policy::default(),
+        main: None,
+        handoff: None,
+        claimed: None,
     })
 }
 

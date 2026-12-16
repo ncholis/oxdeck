@@ -111,7 +111,15 @@ fn idle_guard_pressure_and_focus_are_ordered() -> std::result::Result<(), Box<dy
     let other = deck.view.config.cards[1].id;
     deck.execute(Command::LaunchApp(id))?;
     deck.execute(Command::LaunchApp(other))?;
+    deck.arrange(crate::Arrangement {
+        visible: [id, other].into(),
+        ..Default::default()
+    })?;
     deck.on_focus(77);
+    assert_eq!(deck.view.running[&id], State::Active);
+    assert!(deck.execute(Command::ToggleFreeze(id)).is_err());
+    deck.arrange(Default::default())?;
+    assert_eq!(deck.view.running[&id], State::Background);
     assert!(deck.deadlines.contains_key(&id) && !deck.deadlines.contains_key(&other));
     deck.deadlines.insert(id, Instant::now());
     deck.idle();
