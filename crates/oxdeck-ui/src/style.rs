@@ -78,6 +78,8 @@ pub fn apply(ctx: &Context) {
         w.corner_radius = 6.into();
         w.bg_stroke = Stroke::NONE;
     }
+    // Only checkbox and slider wells use bg_fill. Keep an empty box visible on MODULE.
+    v.widgets.inactive.bg_fill = rgb(52, 60, 76);
     v.widgets.hovered.bg_stroke = Stroke::new(1_f32, SEAM_STRONG);
     v.widgets.active.bg_stroke = Stroke::new(1_f32, SEAM_STRONG);
     ctx.set_visuals(v);

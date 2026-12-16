@@ -28,8 +28,10 @@ fn main() -> Result<()> {
     {
         return Ok(oxdeck_pal::run_watchdog()?);
     }
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
             .with_inner_size([980., 660.])
             .with_min_inner_size([680., 460.])
             .with_drag_and_drop(true),
@@ -71,7 +73,7 @@ impl eframe::App for StartupError {
                 banner(ui, &self.0);
                 ui.add_space(8.);
                 ui.label(
-                    RichText::new("Check the configuration file and reopen Oxdeck.").color(INK_2),
+                    RichText::new("Resolve the problem above, then reopen Oxdeck.").color(INK_2),
                 );
             });
     }

@@ -68,7 +68,7 @@ impl Profile {
         items(ui, "Arguments", &mut self.card.args, |ui, arg| {
             ui.add(
                 TextEdit::singleline(arg)
-                    .hint_text("One literal argument")
+                    .hint_text(hint("One literal argument"))
                     .desired_width(ui.available_width() - 50.),
             );
         });
@@ -76,12 +76,12 @@ impl Profile {
             let width = ui.available_width() - 60.;
             ui.add(
                 TextEdit::singleline(name)
-                    .hint_text("NAME")
+                    .hint_text(hint("NAME"))
                     .desired_width(width * 0.36),
             );
             ui.add(
                 TextEdit::singleline(value)
-                    .hint_text("Value")
+                    .hint_text(hint("Value"))
                     .desired_width(width * 0.64),
             );
         });
@@ -119,12 +119,17 @@ fn items<T: Default>(
     }
 }
 
-fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
+/// The theme overrides every text colour, so hints need their own to not read as values.
+fn hint(text: &str) -> RichText {
+    RichText::new(text).color(INK_3)
+}
+
+fn field(ui: &mut Ui, label: &str, text: &mut String, placeholder: &str) {
     ui.label(RichText::new(label).size(12.).color(INK_2));
     ui.add(
         TextEdit::singleline(text)
             .desired_width(f32::INFINITY)
-            .hint_text(hint),
+            .hint_text(hint(placeholder)),
     );
 }
 
@@ -176,7 +181,9 @@ impl Dialog {
                         ui.colored_label(WARN, message);
                     }
                     ui.separator();
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // One row high, else it fills the height left by a taller dialog.
+                    let row = egui::vec2(ui.available_width(), 30.);
+                    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
                         let submit = if matches!(self, Self::Stop(..)) {
                             primary(confirm).fill(WARN)
                         } else {
@@ -280,11 +287,15 @@ impl Dialog {
                 ui.horizontal(|ui| {
                     ui.label("Accent");
                     for hex in ["#F74C00", "#D97706", "#E3A008", "#8A94A6", "#E6EDF3"] {
-                        let mark = if ws.color_hex == hex { "✓" } else { " " };
-                        let swatch = egui::Button::new(RichText::new(mark).color(GRAPHITE))
+                        let swatch = egui::Button::new("")
                             .fill(egui::Color32::from_hex(hex).unwrap_or(INK_2))
                             .min_size(egui::vec2(32., 32.));
-                        if ui.add(swatch).on_hover_text(hex).clicked() {
+                        let swatch = ui.add(swatch).on_hover_text(hex);
+                        if ws.color_hex == hex {
+                            ui.painter()
+                                .circle_filled(swatch.rect.center(), 5., GRAPHITE);
+                        }
+                        if swatch.clicked() {
                             ws.color_hex = hex.into();
                         }
                     }
