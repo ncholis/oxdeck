@@ -28,8 +28,11 @@ pub enum ConfigError {
 pub struct ConfigStore(PathBuf);
 
 impl ConfigStore {
-    /// Use the current user's OS configuration directory.
+    /// Use `OXDECK_CONFIG` when set, else the current user's OS configuration directory.
     pub fn user() -> Result<Self, ConfigError> {
+        if let Some(path) = std::env::var_os("OXDECK_CONFIG").filter(|p| !p.is_empty()) {
+            return Ok(Self(std::path::absolute(path)?));
+        }
         Ok(Self(
             dirs::config_dir()
                 .ok_or(ConfigError::NoDirectory)?

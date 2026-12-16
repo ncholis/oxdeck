@@ -12,6 +12,7 @@ fn submitted_changes_publish_only_after_commit_and_survive_shutdown()
     let engine = Engine::start(ConfigStore::at(&path), move || {
         let _ = notify.send(());
     })?;
+    assert!(Engine::start(ConfigStore::at(&path), || {}).is_err());
     let selected = engine.snapshot().selected;
     let exe = env::current_exe()?;
     engine.send(Command::Import(selected, vec![exe.clone(), exe]))?;

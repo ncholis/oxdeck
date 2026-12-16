@@ -10,7 +10,15 @@ use oxdeck_core::{
     AppCard, AppLifecycleState, ConfigError, ConfigStore, DeckConfig, InvalidTransition, Workspace,
 };
 use oxdeck_pal::{ActivityHook, FocusHook, Icon, NativeContainer, PalError};
-use std::{collections::HashMap, io, path::PathBuf, sync::Arc, thread, time::Duration};
+use std::{
+    collections::HashMap,
+    fs::{self, File, TryLockError},
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    thread,
+    time::Duration,
+};
 use thiserror::Error;
 use tokio::{
     runtime::Builder,
@@ -122,6 +130,25 @@ pub struct Engine {
     updates: watch::Receiver<Arc<Snapshot>>,
     shortcut: watch::Sender<u8>,
     worker: Option<thread::JoinHandle<()>>,
+    // Released after Drop has joined the worker and its last save.
+    _lock: File,
+}
+
+/// Two decks on one file would overwrite each other's saves. The OS frees the lock on a crash.
+fn lock(path: &Path) -> Result<File, EngineError> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(EngineError::Action("Oxdeck is already open.")),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
 }
 
 enum Event {
@@ -141,6 +168,7 @@ impl Engine {
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self, EngineError> {
         let path = store.path().to_owned();
+        let lock = lock(&path)?;
         let mut deck = deck::Deck::<NativeContainer>::load(store)?;
         let runtime = Builder::new_current_thread().enable_all().build()?;
         let (shortcut, mut shortcuts) = watch::channel(0);
@@ -221,6 +249,7 @@ impl Engine {
             shortcut,
             updates,
             worker: Some(worker),
+            _lock: lock,
         })
     }
 
