@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET_DIR: target/${{ matrix.target }}/release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Read version
+        shell: bash
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          test "v$version" = "$GITHUB_REF_NAME"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app=dist/Oxdeck.app/Contents
+          mkdir -p "$app/MacOS" "$app/Resources"
+          cp "$TARGET_DIR/oxdeck-ui" "$app/MacOS/"
+          cp crates/oxdeck-ui/assets/oxdeck.icns "$app/Resources/"
+          sed "s/@VERSION@/$VERSION/" packaging/Info.plist > "$app/Info.plist"
+          codesign --force --sign - dist/Oxdeck.app
+          cp "$TARGET_DIR/oxdeck" README.md dist/
+          tar -C dist -czf "oxdeck-${{ matrix.target }}.tar.gz" Oxdeck.app oxdeck README.md
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Compress-Archive -Path "$env:TARGET_DIR/oxdeck-ui.exe", "$env:TARGET_DIR/oxdeck.exe", README.md -DestinationPath "oxdeck-${{ matrix.target }}.zip"
+          choco install innosetup --no-progress -y
+          & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" "/DVersion=$env:VERSION" "/DBinDir=$PWD/$env:TARGET_DIR" "/O$PWD" packaging/oxdeck.iss
+
+      - name: Checksums
+        shell: bash
+        run: |
+          for f in oxdeck-*.tar.gz oxdeck-*.zip oxdeck-*.exe; do
+            [ -e "$f" ] || continue
+            python3 -c 'import hashlib,sys; f=sys.argv[1]; print(hashlib.sha256(open(f,"rb").read()).hexdigest() + "  " + f)' "$f" > "$f.sha256"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oxdeck-${{ matrix.target }}
+          path: |
+            oxdeck-*.tar.gz*
+            oxdeck-*.zip*
+            oxdeck-*.exe*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

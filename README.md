@@ -14,7 +14,7 @@ cargo run --locked -p oxdeck-ui
 
 Drop an `.exe` on Windows or an `.app` bundle or executable on macOS. **Add app** also accepts an absolute path. Dropping the same application again creates an independent profile. Use **Edit** on each card to set a label, working directory, literal arguments (one per row) and environment overrides. Changes to running profiles apply on the next launch.
 
-**Launch** creates an isolated job or process group. Selecting a workspace from the Workspace menu minimizes or hides other workspaces and requests activation for the selected workspace. **Focus** and **Minimize** need a window owned by the group. External terminal hosts, headless tools and apps that forward launches to an existing instance may have no controllable window. Oxdeck never attaches to that other instance.
+**Launch** creates an isolated job or process group. Selecting a workspace in the sidebar minimizes or hides other workspaces and requests activation for the selected workspace. **Focus** and **Minimize** need a window owned by the group. External terminal hosts, headless tools and apps that forward launches to an existing instance may have no controllable window. Oxdeck never attaches to that other instance.
 
 **Stop** requests confirmation. Windows terminates the job, while macOS sends SIGTERM to the process group. Save work first. Closing the deck detaches without stopping applications. On restart, the deck loads profiles and does not adopt previously launched processes.
 
@@ -25,6 +25,8 @@ The default JSON file lives under `%APPDATA%\oxdeck\deck.json` on Windows or `~/
 ```sh
 cargo run --locked -p oxdeck-cli -- config-path
 ```
+
+Set `OXDECK_CONFIG` to an absolute file path to use a separate deck, for example for testing. Set it for the CLI too. Only one Oxdeck window can open a given deck at a time.
 
 Each accepted edit is written to a temporary file in the same directory, flushed and atomically persisted. Environment overrides are stored as plain text. Use the inherited environment for secrets. If the configuration is invalid, the app reports the error and leaves the file intact.
 
@@ -50,7 +52,7 @@ Enable memory trimming in the workspace editor. Every two seconds, only frozen j
 
 ## Live controls
 
-The initial workspace is **Main**. Use **Workspace → New workspace** for additional groups. **Settings** assigns a digit to the current workspace. Enable **Workspace → Global shortcuts** to register assigned Alt+1–9 (Windows) or Option+1–9 (macOS) even when the deck is minimized. Unassigned digits remain available to other applications.
+The initial workspace is **Main**. Use **+** in the sidebar for additional groups. **Settings** assigns a digit to the current workspace. Enable **Shortcuts** at the bottom of the sidebar to register assigned Alt+1–9 (Windows) or Option+1–9 (macOS) even when the deck is minimized. Unassigned digits remain available to other applications.
 
 Running profiles and their workspace show resident memory, CPU and process counts every two seconds. CPU uses 100% per logical core. Summed working sets can count shared pages more than once. Incomplete samples are excluded until the whole group can be measured.
 
@@ -63,6 +65,17 @@ cargo run --locked -p oxdeck-cli -- freeze Main
 ```
 
 The companion uses a Windows named pipe or macOS Unix socket and a local key alongside the deck. Keep the key private. Status omits paths, arguments and environment variables. Freeze skips stopped and already suspended profiles. It returns a nonzero exit code on a safety refusal or unsupported platform. Switch restores the selected workspace.
+
+## Release
+
+Pushing a `v*` tag that matches the workspace version runs `.github/workflows/release.yml`. It publishes a Windows installer and portable zip, plus an `Oxdeck.app` archive for each macOS architecture. Builds are not signed with a paid certificate, so SmartScreen and Gatekeeper warn on first launch.
+
+To build the Windows installer locally, install Inno Setup 6 and run
+
+```powershell
+cargo build --release --locked
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DVersion=0.1.0 packaging\oxdeck.iss
+```
 
 ## Verify
 
