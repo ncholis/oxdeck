@@ -1,0 +1,249 @@
+use super::{Command, EngineError, Snapshot};
+use oxdeck_core::{AppCard, AppLifecycleState as State, ConfigStore, DeckConfig};
+use oxdeck_pal::{Governor, IconExtractor, PalError, Supervisor, resolve_application};
+use std::{collections::HashMap, sync::Arc};
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, EngineError>;
+
+pub(super) struct Deck<C> {
+    store: ConfigStore,
+    pub(super) containers: HashMap<Uuid, C>,
+    pub(super) supervisor: Supervisor,
+    pub(super) deadlines: HashMap<Uuid, tokio::time::Instant>,
+    pub view: Snapshot,
+}
+
+impl<C: Governor + IconExtractor> Deck<C> {
+    pub fn load(store: ConfigStore) -> Result<Self> {
+        let config = store.load()?;
+        let selected = config
+            .workspaces
+            .first()
+            .ok_or(EngineError::Action("No workspace"))?
+            .id;
+        Ok(Self {
+            store,
+            containers: HashMap::new(),
+            supervisor: Supervisor::default(),
+            deadlines: HashMap::new(),
+            view: Snapshot {
+                config: Arc::new(config),
+                selected,
+                running: HashMap::new(),
+                telemetry: HashMap::new(),
+                memory_load: None,
+                ipc_error: None,
+                shortcut_error: None,
+                icons: HashMap::new(),
+                completed: 0,
+                error: None,
+                monitor_error: None,
+                notices: HashMap::new(),
+                hook_error: None,
+            },
+        })
+    }
+
+    pub fn refresh_icons(&mut self) {
+        let cards = &self.view.config.cards;
+        self.view
+            .icons
+            .retain(|path, _| cards.iter().any(|c| c.executable_path == *path));
+        for card in cards {
+            let path = &card.executable_path;
+            // Executables without embedded icons use a monogram in the UI.
+            if !self.view.icons.contains_key(path)
+                && let Ok(icon) = C::icon(path)
+            {
+                self.view.icons.insert(path.clone(), Arc::new(icon));
+            }
+        }
+    }
+
+    fn commit(&mut self, config: DeckConfig) -> Result<()> {
+        self.store.save(&config)?;
+        self.view.config = Arc::new(config);
+        self.refresh_icons();
+        Ok(())
+    }
+
+    pub fn execute(&mut self, cmd: Command) -> Result<()> {
+        use Command::*;
+        let config = &self.view.config;
+        match cmd {
+            Import(ws, paths) => {
+                let mut next = (**config).clone();
+                for path in paths {
+                    resolve_application(&path)?;
+                    next.cards.push(AppCard::new(ws, path));
+                }
+                self.commit(next)
+            }
+            SaveProfile(card) => {
+                let id = card.id;
+                let mut next = (**config).clone();
+                let entry = next
+                    .cards
+                    .iter_mut()
+                    .find(|c| c.id == card.id && c.workspace_id == card.workspace_id)
+                    .ok_or(EngineError::Action("Unknown profile"))?;
+                if entry.executable_path != card.executable_path {
+                    return Err(EngineError::Action(
+                        "Drop a new application to change the executable",
+                    ));
+                }
+                *entry = card;
+                self.commit(next)?;
+                self.reset_idle(id);
+                Ok(())
+            }
+            RemoveProfile(id) => {
+                if self.containers.contains_key(&id) {
+                    return Err(EngineError::Action("Stop the profile before removing it"));
+                }
+                let mut next = (**config).clone();
+                next.cards.retain(|c| c.id != id);
+                self.commit(next)
+            }
+            EnableHotkeys(enabled) => {
+                let mut next = (**config).clone();
+                next.global_hotkeys = enabled;
+                self.commit(next)
+            }
+            SaveWorkspace(ws) => {
+                let mut next = (**config).clone();
+                let id = ws.id;
+                let creating = !next.workspaces.iter().any(|w| w.id == id);
+                if let Some(entry) = next.workspaces.iter_mut().find(|w| w.id == id) {
+                    *entry = ws;
+                } else {
+                    next.workspaces.push(ws);
+                }
+                self.commit(next)?;
+                if creating {
+                    self.view.selected = id;
+                }
+                let config = Arc::clone(&self.view.config);
+                for card in config.cards.iter().filter(|c| c.workspace_id == id) {
+                    self.reset_idle(card.id);
+                }
+                Ok(())
+            }
+            LaunchApp(id) => {
+                if self.containers.contains_key(&id) {
+                    return Err(EngineError::Action("This profile is already running"));
+                }
+                let card = config
+                    .cards
+                    .iter()
+                    .find(|c| c.id == id)
+                    .ok_or(EngineError::Action("Unknown profile"))?;
+                let mut state = State::Stopped;
+                state.transition(State::Active)?;
+                let mut container = C::launch(card)?;
+                if C::CAN_FREEZE
+                    && let Err(e) = container.sample_activity()
+                {
+                    self.view.notices.insert(id, e.to_string());
+                }
+                // Prime the CPU counter so the first published interval has a baseline.
+                let _ = container.sample();
+                self.containers.insert(id, container);
+                self.view.running.insert(id, state);
+                Ok(())
+            }
+            StopApp(id) => {
+                self.foreground(id)?;
+                self.containers
+                    .get_mut(&id)
+                    .ok_or(EngineError::Action("Profile is stopped"))?
+                    .stop()?;
+                self.reap();
+                Ok(())
+            }
+            FocusApp(id) => self.window(id, true),
+            MinimizeApp(id) => self.window(id, false),
+            ToggleFreeze(id) => self.toggle(id),
+            SwitchWorkspace(ws) | MinimizeWorkspace(ws) => {
+                if !config.workspaces.iter().any(|w| w.id == ws) {
+                    return Err(EngineError::Action("Unknown workspace"));
+                }
+                let switch = matches!(cmd, SwitchWorkspace(_));
+                if switch {
+                    self.view.selected = ws;
+                }
+                let cards = Arc::clone(config);
+                let mut failure = None;
+                // Hide old windows before raising the new workspace.
+                for focus in [false, true] {
+                    for card in &cards.cards {
+                        let target = card.workspace_id == ws;
+                        let should_visit = if switch {
+                            target == focus
+                        } else {
+                            target && !focus
+                        };
+                        if !should_visit || !self.containers.contains_key(&card.id) {
+                            continue;
+                        }
+                        match self.window(card.id, focus) {
+                            Ok(()) | Err(EngineError::Native(PalError::NoWindow)) => {}
+                            Err(e) => {
+                                failure.get_or_insert(e);
+                            }
+                        }
+                    }
+                }
+                failure.map_or(Ok(()), Err)
+            }
+        }
+    }
+
+    fn window(&mut self, id: Uuid, focus: bool) -> Result<()> {
+        if focus {
+            self.foreground(id)?;
+        } else {
+            self.background(id)?;
+            if self.suspended(id) {
+                return Ok(());
+            }
+        }
+        let app = self
+            .containers
+            .get_mut(&id)
+            .ok_or(EngineError::Action("Profile is stopped"))?;
+        if focus {
+            app.focus()?;
+        } else {
+            app.minimize()?;
+        }
+        Ok(())
+    }
+
+    pub fn reap(&mut self) -> bool {
+        let mut error = None;
+        let before = self.containers.len();
+        self.containers.retain(|id, app| match app.is_running() {
+            Ok(true) => true,
+            Ok(false) => {
+                self.deadlines.remove(id);
+                self.view.telemetry.remove(id);
+                self.view.notices.remove(id);
+                if let Some(mut state) = self.view.running.remove(id)
+                    && let Err(e) = state.transition(State::Stopped)
+                {
+                    error = Some(e.to_string());
+                }
+                false
+            }
+            Err(e) => {
+                error = Some(e.to_string());
+                true
+            }
+        });
+        let changed = error != self.view.monitor_error || before != self.containers.len();
+        self.view.monitor_error = error;
+        changed | self.check_recovery()
+    }
+}

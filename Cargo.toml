@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = ["crates/oxdeck-*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+oxdeck-core = { path = "crates/oxdeck-core" }
+oxdeck-pal = { path = "crates/oxdeck-pal" }
+oxdeck-engine = { path = "crates/oxdeck-engine" }
+global-hotkey = "0.11"
+interprocess = { version = "2.4", features = ["tokio"] }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+eframe = { version = "0.32.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["tiff"] }
+libc = "0.2"
+mach2 = "0.8"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSWorkspace", "NSImage", "NSRunningApplication"] }
+objc2-foundation = { version = "0.3", features = ["NSBundle", "NSData", "NSString", "block2", "NSOperation", "NSNotification"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros","net","io-util"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects",
+    "Win32_System_Threading", "Win32_System_Com", "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Accessibility", "Win32_System_SystemInformation", "Win32_System_ProcessStatus", "Win32_System_Pipes",
+    "Win32_Media_Audio", "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
+] }
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+strip = true

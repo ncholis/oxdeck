@@ -1,0 +1,19 @@
+[package]
+name = "oxdeck-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+oxdeck-engine.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+oxdeck-core.workspace = true
+
+[[bin]]
+name = "oxdeck"
+path = "src/main.rs"
