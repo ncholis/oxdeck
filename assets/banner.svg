@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="title desc">
+<title id="title">oxdeck</title>
+<desc id="desc">Workspace profiles, one native deck.</desc>
+<rect width="1200" height="360" fill="#0B0E14"/>
+<g font-family="Arial, sans-serif">
+<text x="68" y="80" fill="#A0ABBA" font-size="22">Windows + macOS</text>
+<text x="62" y="195" fill="#E6EDF3" font-size="95" font-weight="700" letter-spacing="-3">oxdeck</text>
+<text x="68" y="260" fill="#E6EDF3" font-size="25">Workspace profiles, one native deck.</text>
+</g>
+<g transform="translate(820 66)" stroke-width="4" stroke="#F74C00" fill="none">
+<rect width="250" height="210" rx="16" stroke="#526078"/>
+<rect x="19" y="22" width="96" height="74" rx="8" fill="#F74C00"/>
+<path d="M139 37h85m-85 26h54M22 130h202M22 157h130M22 184h70" stroke="#A0ABBA"/>
+</g>
+</svg>

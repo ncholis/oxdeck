@@ -1,4 +1,8 @@
-# Oxdeck
+![Project banner](assets/banner.svg)
+
+[![CI](https://img.shields.io/github/actions/workflow/status/ncholis/oxdeck/ci.yml?branch=main&style=flat&label=CI)](https://github.com/ncholis/oxdeck/actions/workflows/ci.yml) [![MIT license](https://img.shields.io/badge/license-MIT-E3A008?style=flat)](LICENSE)
+
+# oxdeck
 
 A native Rust workspace deck for Windows and macOS. Profiles share a single deck by default.
 
@@ -121,3 +125,15 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
 
 The native tests launch copies of the test executable in temporary directories. Windows tests also create an off-screen window and decode an icon from a system executable. Run on a native desktop for window tests. A cross-target check verifies types but cannot exercise OS behavior.
+
+## Community
+
+[Contribute](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md) · [Changes](CHANGELOG.md)
+
+[Support](SUPPORT.md) · [Ko-fi](https://ko-fi.com/ncholis) · [Saweria](https://saweria.co/ncholis)
+
+## Trademarks and forks
+
+[Branding and independent builds](TRADEMARK.md)
+
+[MIT license](LICENSE)
