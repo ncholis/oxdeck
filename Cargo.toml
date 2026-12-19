@@ -34,7 +34,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros","net","io-util"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects",
     "Win32_System_Threading", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm",
     "Win32_Graphics_Imaging", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
