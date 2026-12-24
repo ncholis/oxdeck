@@ -1,6 +1,6 @@
 ![Project banner](assets/banner.svg)
 
-[![CI](https://img.shields.io/github/actions/workflow/status/ncholis/oxdeck/ci.yml?branch=main&style=flat&label=CI)](https://github.com/ncholis/oxdeck/actions/workflows/ci.yml) [![MIT license](https://img.shields.io/badge/license-MIT-E3A008?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/oxcorp-id/oxdeck/ci.yml?branch=main&style=flat&label=CI)](https://github.com/oxcorp-id/oxdeck/actions/workflows/ci.yml) [![MIT license](https://img.shields.io/badge/license-MIT-E3A008?style=flat)](LICENSE)
 
 # oxdeck
 
